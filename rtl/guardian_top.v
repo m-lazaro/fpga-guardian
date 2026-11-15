@@ -27,7 +27,8 @@ module guardian_top (
     output wire                         trip_led,
     output wire                         light_red,
     output wire                         light_green,
-    output wire                  [10:0] cause,       // for the logger
+    output wire                         cal_en,      // load-cell calibration resistor (deviation D2)
+    output wire                  [11:0] cause,       // for the logger
     output wire                         tripped
 );
     // Power-on reset and asynchronous inputs, each through two flops
@@ -85,7 +86,7 @@ module guardian_top (
         .bypass_mon(byp_s),
         .run_sto(run_sto), .pump(run_relay), .pump_en(pump_en), .trip(trip),
         .trip_led(trip_led), .light_red(light_red), .light_green(light_green),
-        .cause(cause)
+        .cal_en(cal_en), .cause(cause)
     );
     assign tripped = trip;
 

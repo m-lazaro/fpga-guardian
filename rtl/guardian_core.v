@@ -34,6 +34,11 @@ module guardian_core #(
     parameter integer T_ARM     = `G_T_ARM,     // SF7: valid heartbeat before a reset, ticks
     parameter integer T_SETTLE  = `G_T_SETTLE,  // SF7: relay before STO, ticks
     parameter integer PUMP_HALF = `G_PUMP_HALF, // R2: charge-pump half period, ticks
+    parameter integer N_CAL     = `G_N_CAL,     // self-test: samples summed per reading
+    parameter integer T_CAL_SET = `G_T_CAL_SET, // self-test: wait after each switch, ticks
+    parameter integer DCAL_MIN  = `G_DCAL_MIN,  // self-test: step band, force LSBs
+    parameter integer DCAL_MAX  = `G_DCAL_MAX,
+    parameter integer DCAL_TOL  = `G_DCAL_TOL,  // self-test: return tolerance, force LSBs
     parameter integer FW        = 16,           // force width
     parameter integer PW        = 16,           // position width
     parameter integer BW        = 25            // bucket width
@@ -65,7 +70,9 @@ module guardian_core #(
     output wire                 trip_led,     // R7, at the handle
     output wire                 light_red,    // R7 state light: red tripped,
     output wire                 light_green,  //   green armed, both (amber) bypassed
-    output reg  [10:0]          cause         // causes that set the latch; 0 = power-on
+    output reg                  cal_en,       // load-cell calibration resistor switched in
+    output wire [11:0]          cause         // [10:0] causes that set the latch (0 = power-on);
+                                              // [11] the last load-cell self-test failed
 );
     // ------------------------------------------------------------------
     // Counter widths
@@ -206,17 +213,92 @@ module guardian_core #(
             btn_q <= reset_btn;
             rel_t <= reset_btn ? 0 : (rel_t >= T_REL ? T_REL : rel_t + 1'b1);
         end
-    wire btn_rise    = reset_btn && !btn_q;
-    wire valid_reset = trip && btn_rise && (rel_t >= T_REL) && !c_any
-                       && !relay_fb && pos_valid && hb_armed;
+    wire btn_rise = reset_btn && !btn_q;
+    // what a reset needs besides the self-test (P4)
+    wire arm_ok = !c_any && !relay_fb && pos_valid && hb_armed;
 
-    wire trip_next = !rst_n || c_any || (trip && !valid_reset);
-    always @(posedge clk) trip <= trip_next;
+    // Load-cell self-test (deviation D2). A calibration resistor switched
+    // across one bridge arm (cal_en) must move the reading by DCAL_MIN to
+    // DCAL_MAX, and the reading must come back within DCAL_TOL once it is
+    // switched off. Each reading is the sum of N_CAL samples, taken
+    // T_CAL_SET ticks after each switch. The test runs only while tripped,
+    // starts on a valid press, aborts on any condition, and only its pass
+    // clears the latch. A bridge shorted or open, a stuck switch or a dead
+    // ADC leaves the step outside the band, so the guardian stays tripped.
+    localparam [2:0] ST_IDLE = 3'd0, ST_BASE = 3'd1, ST_ONW = 3'd2,
+                     ST_ONM  = 3'd3, ST_OFFW = 3'd4, ST_OFFM = 3'd5;
+    localparam integer WNC = $clog2(N_CAL + 1);
+    localparam integer WCS = $clog2(T_CAL_SET + 1);
+    localparam integer SW  = FW + WNC + 1;          // signed sum of N_CAL samples
+    localparam signed [SW+1:0] STEP_LO = N_CAL * DCAL_MIN;
+    localparam signed [SW+1:0] STEP_HI = N_CAL * DCAL_MAX;
+    localparam signed [SW+1:0] RET_TOL = N_CAL * DCAL_TOL;
+    reg [2:0]           st;
+    reg [WCS-1:0]       cs_t;       // wait after a switch, saturates at T_CAL_SET
+    reg [WNC-1:0]       n_s;        // samples summed in this phase
+    reg signed [SW-1:0] acc, s_base, s_on;
+    reg                 cal_pass;   // one tick: the self-test passed
+    reg                 cal_fail;   // the last self-test failed or was aborted
+    wire signed [SW-1:0]  acc_next    = acc + f_val;
+    wire                  last_sample = f_valid && (n_s >= N_CAL - 1);
+    wire signed [SW+1:0]  d_step      = s_on - s_base;
+    wire signed [SW+1:0]  d_ret       = acc_next - s_base;
+    wire cal_ok = (d_step >= STEP_LO) && (d_step <= STEP_HI)
+                  && (d_ret <= RET_TOL) && (d_ret >= -RET_TOL);
+    wire start  = (st == ST_IDLE) && !cal_pass && btn_rise && (rel_t >= T_REL) && arm_ok;
 
     always @(posedge clk)
-        if (!rst_n)                  cause <= 0;
-        else if (!trip && trip_next) cause <= c_vec;
-        else if (valid_reset)        cause <= 0;
+        if (!rst_n || !trip) begin
+            st <= ST_IDLE; cal_en <= 1'b0; cs_t <= 0; n_s <= 0; acc <= 0;
+            cal_pass <= 1'b0; cal_fail <= 1'b0;
+        end else if (c_any && st != ST_IDLE) begin      // abort
+            st <= ST_IDLE; cal_en <= 1'b0; cs_t <= 0; n_s <= 0; acc <= 0;
+            cal_pass <= 1'b0; cal_fail <= 1'b1;
+        end else begin
+            cal_pass <= 1'b0;
+            case (st)
+                ST_IDLE:
+                    if (start) begin
+                        st <= ST_BASE; n_s <= 0; acc <= 0; cal_fail <= 1'b0;
+                    end
+                ST_BASE:                                // shunt off: baseline
+                    if (last_sample) begin
+                        s_base <= acc_next; acc <= 0; n_s <= 0;
+                        cal_en <= 1'b1; cs_t <= 0; st <= ST_ONW;
+                    end else if (f_valid) begin
+                        acc <= acc_next; n_s <= n_s + 1'b1;
+                    end
+                ST_ONW, ST_OFFW:                        // let the ADC filter settle
+                    if (cs_t >= T_CAL_SET) st <= (st == ST_ONW) ? ST_ONM : ST_OFFM;
+                    else cs_t <= cs_t + 1'b1;
+                ST_ONM:                                 // shunt on: the step
+                    if (last_sample) begin
+                        s_on <= acc_next; acc <= 0; n_s <= 0;
+                        cal_en <= 1'b0; cs_t <= 0; st <= ST_OFFW;
+                    end else if (f_valid) begin
+                        acc <= acc_next; n_s <= n_s + 1'b1;
+                    end
+                ST_OFFM:                                // shunt off again: the return
+                    if (last_sample) begin
+                        st <= ST_IDLE; acc <= 0; n_s <= 0;
+                        cal_pass <= cal_ok; cal_fail <= !cal_ok;
+                    end else if (f_valid) begin
+                        acc <= acc_next; n_s <= n_s + 1'b1;
+                    end
+                default: st <= ST_IDLE;
+            endcase
+        end
+
+    wire valid_reset = trip && cal_pass && arm_ok;
+    wire trip_next   = !rst_n || c_any || (trip && !valid_reset);
+    always @(posedge clk) trip <= trip_next;
+
+    reg [10:0] cause_r;
+    always @(posedge clk)
+        if (!rst_n)                  cause_r <= 0;
+        else if (!trip && trip_next) cause_r <= c_vec;
+        else if (valid_reset)        cause_r <= 0;
+    assign cause = {cal_fail, cause_r};
 
     // Outputs: the relay first, STO T_settle later; a trip drops both at
     // once, in the same edge that sets the latch.
@@ -242,7 +324,9 @@ module guardian_core #(
 
     // Power-up state (FPGA init values): tripped, both outputs low (R4)
     initial begin
-        trip = 1'b1; pump_en = 1'b0; run_sto = 1'b0; pump = 1'b0; cause = 0;
+        trip = 1'b1; pump_en = 1'b0; run_sto = 1'b0; pump = 1'b0; cause_r = 0;
+        cal_en = 1'b0; st = ST_IDLE; cs_t = 0; n_s = 0; acc = 0; s_base = 0; s_on = 0;
+        cal_pass = 1'b0; cal_fail = 1'b0;
         settle_t = 0; ph_t = 0; over_cnt = 0; rail_cnt = 0; iv = T_MIN;
         have_last = 1'b0; last_dir = 1'b0; fast_run = 0; f_last = 0;
         bucket = B_HI[BW-1:0]; hb_q = 1'b0; hb_t = T_HB_MIN; hb_ok_t = 0;
@@ -287,9 +371,10 @@ module guardian_core #(
     always @(posedge clk)
         if (live && $past(trip) && !$past(valid_reset)) assert(trip);
 
-    // P4 Valid reset: every clearing of the latch needs a debounced rising
-    // edge after T_rel of release, no active condition, relay_fb open, a
-    // valid position and T_arm of valid heartbeat
+    // P4 Valid reset: the latch clears only on a passed load-cell self-test,
+    // with no active condition, relay_fb open, a valid position and T_arm of
+    // valid heartbeat; and a self-test starts only on a debounced rising
+    // edge after T_rel of release, with the same conditions
     reg [WREL-1:0] m_rel;
     reg            m_btn;
     always @(posedge clk)
@@ -303,6 +388,9 @@ module guardian_core #(
         if (!rst_n || m_hbfault) m_hbok <= 0; else if (m_hbok < T_ARM) m_hbok <= m_hbok + 1'b1;
     always @(posedge clk)
         if (live && $past(trip) && !trip)
+            assert($past(cal_pass && !c_any && !relay_fb && pos_valid && m_hbok >= T_ARM));
+    always @(posedge clk)
+        if (live && $past(st == ST_IDLE) && st == ST_BASE)
             assert($past(reset_btn && !m_btn && m_rel >= T_REL && !c_any
                          && !relay_fb && pos_valid && m_hbok >= T_ARM));
     always @(*) begin
@@ -419,7 +507,26 @@ module guardian_core #(
         assert(settle_t <= T_SETTLE);
         assert(ph_t < PUMP_HALF);
         assert(bucket <= B_HI && bucket >= B_LO);
+        assert(cs_t <= T_CAL_SET);
+        assert(n_s < N_CAL);
     end
+
+    // P13 Load-cell self-test (deviation D2): the calibration resistor is
+    // switched in only while tripped; each reading of the test is taken
+    // T_cal_set after its switch, with the resistor in the right state; and
+    // a pass needs the step inside its band and the return inside its
+    // tolerance
+    always @(*) begin
+        if (cal_en) assert(trip);
+        if (!trip) assert(st == ST_IDLE && !cal_en);
+        if (cal_pass) assert(st == ST_IDLE && !cal_en);
+        assert(cal_en == (st == ST_ONW || st == ST_ONM));
+        if (st == ST_ONM || st == ST_OFFM) assert(cs_t >= T_CAL_SET);
+        assert(st <= ST_OFFM);
+    end
+    always @(posedge clk)
+        if (f_past_valid && cal_pass)
+            assert($past(st == ST_OFFM && last_sample && cal_ok));
 
     // P12 Output order: run_sto rises only after the relay pump has run for
     // T_settle; a trip drops both in the same cycle
@@ -446,6 +553,7 @@ module guardian_core #(
     always @(posedge clk) begin
         cover(run_sto);
         cover(m_runs == 2);
+        cover(f_past_valid && $past(st == ST_OFFM) && st == ST_IDLE && cal_fail && trip);
         if (f_past_valid && $past(run_sto) && trip) begin
             cover(cause[0]);  cover(cause[1]);  cover(cause[2]);  cover(cause[3]);
             cover(cause[4]);  cover(cause[5]);  cover(cause[6]);  cover(cause[7]);

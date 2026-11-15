@@ -17,6 +17,11 @@
 `define G_T_ARM      1200000    // SF7: 100.0 ms of valid heartbeat
 `define G_T_SETTLE   600000     // SF7: 50.0 ms from relay to STO
 `define G_PUMP_HALF  240        // R2: half period of the 25000 Hz pump drive
+`define G_N_CAL      8          // self-test: samples summed per reading
+`define G_T_CAL_SET  60000      // self-test: 5.0 ms after each switch
+`define G_DCAL_MIN   4096       // self-test: step at least 16.0 N
+`define G_DCAL_MAX   6144       // self-test: step at most 24.0 N
+`define G_DCAL_TOL   256        // self-test: return within 1.0 N
 `define G_ABS_BITS   14         // absolute encoder bits, single turn
 `define G_ABS_CENTRE 8192       // absolute reading at the workspace centre
 `define G_POS_TOL    8          // SF6: allowed |incremental - absolute|, counts

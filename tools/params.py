@@ -30,6 +30,15 @@ T_RELAY_S = 20e-3              # SF6/R3: relay feedback tolerance (T_drop placeh
 T_REL_S, T_ARM_S, T_SETTLE_S = 0.100, 0.100, 0.050   # SF7 placeholders
 PUMP_HZ = 25_000               # R2 charge-pump drive frequency (design choice)
 
+# Load-cell self-test at every reset (deviation D2): a calibration resistor
+# switched across one bridge arm must move the reading by CAL_DF_N +- CAL_BAND
+# and the reading must come back within CAL_RET_N once it is switched off
+CAL_DF_N = 20.0                # shunt step, N equivalent (set by R_cal and the load cell)
+CAL_BAND = 0.20                # accepted step: +- 20 % until measured on the bench
+CAL_RET_N = 1.0                # accepted return error, N
+CAL_SETTLE_S = 5e-3            # wait after each switch, for the ADC filter
+N_CAL = 8                      # samples summed per reading
+
 # Front ends; placeholders until the parts are chosen with the phase 1 order
 ABS_BITS = 14                  # absolute encoder, single turn (2^14 = 16,384)
 ABS_CENTRE = 8_192             # absolute reading at the workspace centre (bench calibration)
@@ -79,6 +88,13 @@ t_relay = ticks(T_RELAY_S)
 t_rel, t_arm, t_settle = ticks(T_REL_S), ticks(T_ARM_S), ticks(T_SETTLE_S)
 pump_half = round(CLK_HZ / (2 * PUMP_HZ))
 
+# Load-cell self-test
+dcal_min = math.floor(CAL_DF_N * (1 - CAL_BAND) / F_LSB_N)
+dcal_max = math.ceil(CAL_DF_N * (1 + CAL_BAND) / F_LSB_N)
+dcal_tol = math.ceil(CAL_RET_N / F_LSB_N)
+t_cal_set = ticks(CAL_SETTLE_S)
+assert CAL_DF_N * (1 + CAL_BAND) < F_MAX_N / 2, "the shunt step must stay well below F_max"
+
 # Front ends
 t_abs_to = ABS_TIMEOUT_READINGS * math.ceil(CLK_HZ / ABS_HZ)
 adc_gain = round(ADC_FS_N / F_LSB_N / 2 ** (ADC_BITS - 1) * 2**16)
@@ -111,6 +127,11 @@ out = [
     ("G_T_ARM", t_arm, f"SF7: {T_ARM_S * 1e3} ms of valid heartbeat"),
     ("G_T_SETTLE", t_settle, f"SF7: {T_SETTLE_S * 1e3} ms from relay to STO"),
     ("G_PUMP_HALF", pump_half, f"R2: half period of the {PUMP_HZ} Hz pump drive"),
+    ("G_N_CAL", N_CAL, "self-test: samples summed per reading"),
+    ("G_T_CAL_SET", t_cal_set, f"self-test: {CAL_SETTLE_S * 1e3} ms after each switch"),
+    ("G_DCAL_MIN", dcal_min, f"self-test: step at least {CAL_DF_N * (1 - CAL_BAND)} N"),
+    ("G_DCAL_MAX", dcal_max, f"self-test: step at most {CAL_DF_N * (1 + CAL_BAND)} N"),
+    ("G_DCAL_TOL", dcal_tol, f"self-test: return within {CAL_RET_N} N"),
     ("G_ABS_BITS", ABS_BITS, "absolute encoder bits, single turn"),
     ("G_ABS_CENTRE", ABS_CENTRE, "absolute reading at the workspace centre"),
     ("G_POS_TOL", POS_TOL, "SF6: allowed |incremental - absolute|, counts"),

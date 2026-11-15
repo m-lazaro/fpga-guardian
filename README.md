@@ -18,6 +18,7 @@ embargo until preprint 0).
 | Properties P1 to P12 | proved by k-induction with the production parameters |
 | Bounded check and covers (short timers) | pass; every trip cause and a reset after a trip are reachable |
 | Top level: power-on reset, synchronisers, quadrature decoder, position tracker, ADC front end | written; the whole guardian proved, including pin-to-latch latency |
+| Load-cell self-test at every reset (deviation D2) | written; P4 and the new P13 proved |
 | SPI masters for the ADC and the absolute encoder, UART logger | to do, once the parts are chosen |
 | Closed-loop simulation (Verilator) for preprint 0 | to do |
 | Synthesis for the Lattice part (iCE40 or ECP5) | to do |
@@ -62,9 +63,13 @@ Open-source Yosys has no `bind`, so the properties sit at the end of the
 core under `ifdef FORMAL`, as immediate assertions. Each safety function has
 a reference monitor (`m_*`) written from the specification's words; the
 assertions tie each monitor to the design so that the induction closes in a
-few steps, and every timer and accumulator is bounded (P11). Two deliberately
-broken copies of the core (force left out of the latch; STO kept high on a
-trip) make `bmc` fail on P5 and P1 respectively.
+few steps, and every timer and accumulator is bounded (P11). Deliberately
+broken copies of the core make `bmc` fail with a counterexample: force left
+out of the latch fails P5, STO kept high on a trip fails P1, a reset that
+skips the load-cell self-test and a self-test that always passes both fail
+P13.
+
+Changes to the registered documents are logged in `doc/deviations.md`.
 
 ## Notes against specification v0
 
@@ -72,7 +77,7 @@ To be carried into the deviation log:
 
 1. `bypass_mon` is a new input, so that the state light can show amber when
    the guardian is bypassed (R7); section 6 does not list it. It only drives
-   the light.
+   the light (deviation D1).
 2. The charge pump is driven at 25 kHz (R2 leaves the frequency open).
 3. After power-on the heartbeat timer starts at T_hb_min, so the first edge
    from a controller that is already running is not taken as too fast.
@@ -87,7 +92,7 @@ To be carried into the deviation log:
 7. While tripped, each absolute reading reloads the incremental count, so a
    channel that has been repaired can be re-armed; while running, readings
    only check it (tolerance 8 counts).
-8. Open: a load-cell signal shorted across the bridge reads zero force, not a
-   rail, so SF6 as written cannot see it. It needs either a narrower fault
-   definition (a line shorted to a supply) or a self-test such as a shunt
-   calibration step checked at every reset.
+8. A load-cell signal shorted across the bridge reads zero force, not a
+   rail, so SF6 as registered cannot see it. Every reset now runs a
+   shunt-calibration self-test of the load cell (deviation D2); a short that
+   appears during a run is found at the next reset.
