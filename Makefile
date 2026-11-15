@@ -4,9 +4,10 @@
 OSS_CAD ?= /media/marcos/JUEGOS/herramientas/oss-cad-suite
 export PATH := $(OSS_CAD)/bin:$(PATH)
 
-RTL := rtl/guardian_core.v
+RTL := rtl/sync2.v rtl/quad_decoder.v rtl/pos_tracker.v rtl/adc_front.v \
+       rtl/guardian_core.v rtl/guardian_top.v
 
-.PHONY: all params lint prove bmc cover formal clean
+.PHONY: all params lint prove bmc cover prove-top cover-top formal clean
 
 all: lint formal
 
@@ -15,8 +16,9 @@ params:
 	python3 tools/params.py > rtl/guardian_params.vh
 
 lint:
-	verilator --lint-only -Wall -Wno-WIDTH -Irtl --top-module guardian_core $(RTL)
+	verilator --lint-only -Wall -Wno-WIDTH -Irtl --top-module guardian_top $(RTL)
 
+# Safety core alone
 prove:
 	cd formal && sby -f guardian_core.sby prove
 
@@ -26,7 +28,14 @@ bmc:
 cover:
 	cd formal && sby -f guardian_core.sby cover
 
-formal: prove bmc cover
+# Whole guardian, pins to outputs
+prove-top:
+	cd formal && sby -f guardian_top.sby prove
+
+cover-top:
+	cd formal && sby -f guardian_top.sby cover
+
+formal: prove bmc cover prove-top cover-top
 
 clean:
-	rm -rf formal/guardian_core_prove formal/guardian_core_bmc formal/guardian_core_cover obj_dir
+	rm -rf formal/*/ obj_dir
