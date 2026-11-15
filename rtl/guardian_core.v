@@ -1,0 +1,457 @@
+// Guardian safety core: safety functions SF1 to SF7 of the FPGA Guardian
+// specification v0 (frozen and registered on OSF on 13 November 2026).
+//
+// One clock domain. Every input is synchronous to clk: the top level passes
+// the asynchronous ones through two-flop synchronisers (assumption A1).
+// Limits are synthesis parameters (section 6); tools/params.py derives them
+// from the physical values and writes guardian_params.vh.
+//
+// Fixed-point conventions
+//   f_val   signed Q7.8 newtons (LSB 1/256 N), robot on person, + towards +theta
+//   pos     signed encoder counts about the workspace centre
+//   bucket  signed energy units; one unit is P_avg times one clock period, so
+//           the bucket refills by exactly one unit per tick
+//
+// Every counter and accumulator saturates (P11). The properties P1 to P12 of
+// section 7 are at the end of this file, under `ifdef FORMAL.
+`default_nettype none
+`include "guardian_params.vh"
+
+module guardian_core #(
+    parameter integer F_MAX     = `G_F_MAX,     // SF1 limit, force LSBs
+    parameter integer N_F       = `G_N_F,       // SF1, SF6: consecutive samples
+    parameter integer T_MIN     = `G_T_MIN,     // SF2: shortest legal count interval, ticks
+    parameter integer K_V       = `G_K_V,       // SF2: consecutive fast counts
+    parameter integer TH_MIN    = `G_TH_MIN,    // SF3: workspace, counts
+    parameter integer TH_MAX    = `G_TH_MAX,
+    parameter integer B_MAX     = `G_B_MAX,     // SF4: bucket size, energy units
+    parameter integer K_W       = `G_K_W,       // SF4: work per count per force LSB, Q16
+    parameter integer T_HB_MIN  = `G_T_HB_MIN,  // SF5 window, ticks
+    parameter integer T_HB_MAX  = `G_T_HB_MAX,
+    parameter integer T_ADC_TO  = `G_T_ADC_TO,  // SF6: missing data-ready, ticks
+    parameter integer T_RELAY   = `G_T_RELAY,   // SF6/R3: relay feedback tolerance, ticks
+    parameter integer T_REL     = `G_T_REL,     // SF7: release time before a reset, ticks
+    parameter integer T_ARM     = `G_T_ARM,     // SF7: valid heartbeat before a reset, ticks
+    parameter integer T_SETTLE  = `G_T_SETTLE,  // SF7: relay before STO, ticks
+    parameter integer PUMP_HALF = `G_PUMP_HALF, // R2: charge-pump half period, ticks
+    parameter integer FW        = 16,           // force width
+    parameter integer PW        = 16,           // position width
+    parameter integer BW        = 25            // bucket width
+) (
+    input  wire                 clk,
+    input  wire                 rst_n,        // synchronous, from the power-on supervisor (R4)
+    // load cell (SF1, SF4, SF6)
+    input  wire                 f_valid,      // one-tick strobe per ADC sample
+    input  wire signed [FW-1:0] f_val,        // handle force
+    input  wire                 adc_rail,     // this sample sits at either ADC rail
+    // encoder (SF2, SF3, SF4, SF6)
+    input  wire                 cnt_step,     // one encoder count this tick
+    input  wire                 cnt_dir,      // 1 = towards +theta
+    input  wire signed [PW-1:0] pos,          // absolute joint angle, counts
+    input  wire                 pos_valid,
+    input  wire                 enc_illegal,  // illegal quadrature transition
+    input  wire                 pos_mismatch, // absolute and incremental positions disagree
+    // controller, buttons and contacts
+    input  wire                 hb,           // controller heartbeat (SF5)
+    input  wire                 reset_btn,    // 1 = pressed (SF7)
+    input  wire                 estop_ok,     // 1 = e-stop closed (R5)
+    input  wire                 relay_fb,     // 1 = relay main contacts closed (R3)
+    input  wire                 bypass_mon,   // 1 = guardian bypassed; display only (R7)
+    // outputs
+    output reg                  run_sto,      // 1 = allowed to run (driver STO or enable)
+    output reg                  pump,         // charge-pump drive, toggles while running (R2)
+    output reg                  pump_en,      // relay commanded closed
+    output reg                  trip,         // the latch
+    output wire                 trip_led,     // R7, at the handle
+    output wire                 light_red,    // R7 state light: red tripped,
+    output wire                 light_green,  //   green armed, both (amber) bypassed
+    output reg  [10:0]          cause         // causes that set the latch; 0 = power-on
+);
+    // ------------------------------------------------------------------
+    // Counter widths
+    localparam integer WNF  = $clog2(N_F + 1);
+    localparam integer WIV  = $clog2(T_MIN + 1);
+    localparam integer WKV  = $clog2(K_V + 1);
+    localparam integer WHB  = $clog2(T_HB_MAX + 1);
+    localparam integer WARM = $clog2(T_ARM + 1);
+    localparam integer WADC = $clog2(T_ADC_TO + 1);
+    localparam integer WRLY = $clog2(T_RELAY + 1);
+    localparam integer WREL = $clog2(T_REL + 1);
+    localparam integer WSET = $clog2(T_SETTLE + 1);
+    localparam integer WPH  = $clog2(PUMP_HALF + 1);
+    localparam integer WKW  = $clog2(K_W + 1);
+    localparam integer WPR  = FW + 1 + WKW;        // |F| x K_W
+    localparam integer WW   = WPR - 16;            // work per count, energy units
+
+    // ------------------------------------------------------------------
+    // SF1 Force: |F| > F_max for N_F consecutive samples
+    wire f_over = (f_val > F_MAX) || (f_val < -F_MAX);
+    reg [WNF-1:0] over_cnt;     // consecutive over-limit samples, saturates at N_F
+    always @(posedge clk)
+        if (!rst_n)       over_cnt <= 0;
+        else if (f_valid) over_cnt <= !f_over ? 0 : (over_cnt >= N_F ? N_F : over_cnt + 1'b1);
+    wire c_force = (over_cnt >= N_F) || (f_valid && f_over && over_cnt >= N_F - 1);
+
+    // ------------------------------------------------------------------
+    // SF2 Speed: K_v consecutive same-direction counts, each less than
+    // T_min after the previous one. No division: only an interval timer.
+    reg [WIV-1:0] iv;           // ticks since the last count, saturates at T_MIN
+    reg           have_last;    // a previous count exists
+    reg           last_dir;
+    reg [WKV-1:0] fast_run;     // consecutive fast counts, saturates at K_V
+    wire fast = have_last && (cnt_dir == last_dir) && (iv < T_MIN);
+    always @(posedge clk)
+        if (!rst_n) begin
+            iv <= T_MIN; have_last <= 1'b0; last_dir <= 1'b0; fast_run <= 0;
+        end else if (cnt_step) begin
+            iv <= 0; have_last <= 1'b1; last_dir <= cnt_dir;
+            fast_run <= !fast ? 0 : (fast_run >= K_V ? K_V : fast_run + 1'b1);
+        end else if (iv < T_MIN) begin
+            iv <= iv + 1'b1;
+        end else begin
+            fast_run <= 0;          // a gap of T_min ends the run
+        end
+    wire c_speed = (fast_run >= K_V) || (cnt_step && fast && fast_run >= K_V - 1);
+
+    // ------------------------------------------------------------------
+    // SF3 Workspace: the absolute angle must be valid and inside the box
+    wire c_ws = !pos_valid || (pos < TH_MIN) || (pos > TH_MAX);
+
+    // ------------------------------------------------------------------
+    // SF4 Energy bucket, every tick k:
+    //   B(k+1) = min(B_max, B(k) + P_avg dt - max(0, s(k) F(k) r dtheta))
+    // Work the person does on the robot is not credited back.
+    reg signed [FW-1:0] f_last;  // latest force sample
+    always @(posedge clk)
+        if (!rst_n)       f_last <= 0;
+        else if (f_valid) f_last <= f_val;
+    wire           pushes = cnt_step && (cnt_dir ? (f_last > 0) : (f_last < 0));
+    wire [FW:0]    f_mag  = f_last[FW-1] ? (~{f_last[FW-1], f_last} + 1'b1) : {1'b0, f_last};
+    wire [WKW-1:0] kw     = K_W;
+    /* verilator lint_off UNUSEDSIGNAL */  // the low 16 bits are the Q16 fraction, dropped
+    wire [WPR-1:0] w_prod = {{WKW{1'b0}}, f_mag} * {{(FW + 1){1'b0}}, kw};
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire [WW-1:0]  w      = pushes ? w_prod[WPR-1:16] : {WW{1'b0}};
+    localparam signed [BW+1:0] B_HI = B_MAX;
+    localparam signed [BW+1:0] B_LO = -(2 ** (BW - 1)) + 1;
+    reg signed [BW-1:0] bucket;
+    wire signed [BW+1:0] b_sum = bucket + 1 - $signed({1'b0, w});
+    always @(posedge clk)
+        if (!rst_n)            bucket <= B_HI[BW-1:0];
+        else if (b_sum > B_HI) bucket <= B_HI[BW-1:0];
+        else if (b_sum < B_LO) bucket <= B_LO[BW-1:0];
+        else                   bucket <= b_sum[BW-1:0];
+    wire c_energy = bucket < 0;
+
+    // ------------------------------------------------------------------
+    // SF5 Heartbeat: each hb edge must come T_hb_min to T_hb_max ticks
+    // after the previous one. hb_t is the ticks since the previous edge;
+    // after power-on it starts at T_hb_min, so the first edge is accepted.
+    reg           hb_q;
+    reg [WHB-1:0] hb_t;         // saturates at T_HB_MAX
+    wire hb_edge = hb ^ hb_q;
+    always @(posedge clk)
+        if (!rst_n) begin
+            hb_q <= hb; hb_t <= T_HB_MIN;
+        end else begin
+            hb_q <= hb;
+            hb_t <= hb_edge ? 1 : (hb_t >= T_HB_MAX ? T_HB_MAX : hb_t + 1'b1);
+        end
+    wire c_hb = (!hb_edge && hb_t >= T_HB_MAX) || (hb_edge && hb_t < T_HB_MIN);
+
+    // Valid heartbeat time, for SF7
+    reg [WARM-1:0] hb_ok_t;     // ticks without a heartbeat fault, saturates at T_ARM
+    always @(posedge clk)
+        if (!rst_n || c_hb)     hb_ok_t <= 0;
+        else if (hb_ok_t < T_ARM) hb_ok_t <= hb_ok_t + 1'b1;
+    wire hb_armed = hb_ok_t >= T_ARM;
+
+    // ------------------------------------------------------------------
+    // SF6 Sensor health
+    reg [WADC-1:0] adc_t;       // ticks since the last sample, saturates at T_ADC_TO
+    always @(posedge clk)
+        if (!rst_n || f_valid)     adc_t <= 0;
+        else if (adc_t < T_ADC_TO) adc_t <= adc_t + 1'b1;
+    wire c_adc = adc_t >= T_ADC_TO;
+
+    reg [WNF-1:0] rail_cnt;     // consecutive samples at a rail, saturates at N_F
+    always @(posedge clk)
+        if (!rst_n)       rail_cnt <= 0;
+        else if (f_valid) rail_cnt <= !adc_rail ? 0 : (rail_cnt >= N_F ? N_F : rail_cnt + 1'b1);
+    wire c_rail = (rail_cnt >= N_F) || (f_valid && adc_rail && rail_cnt >= N_F - 1);
+
+    // The relay feedback must follow the command within T_relay (R3)
+    reg [WRLY-1:0] rly_t;       // ticks of disagreement, saturates at T_RELAY
+    always @(posedge clk)
+        if (!rst_n || (relay_fb == pump_en)) rly_t <= 0;
+        else if (rly_t < T_RELAY)            rly_t <= rly_t + 1'b1;
+    wire c_relay = rly_t >= T_RELAY;
+
+    wire c_illegal  = enc_illegal;
+    wire c_mismatch = pos_mismatch;
+    wire c_estop    = !estop_ok;
+
+    // ------------------------------------------------------------------
+    // SF7 Latch and reset
+    wire [10:0] c_vec = {c_estop, c_relay, c_mismatch, c_illegal, c_rail, c_adc,
+                         c_hb, c_energy, c_ws, c_speed, c_force};
+    wire c_any = |c_vec;
+
+    reg            btn_q;
+    reg [WREL-1:0] rel_t;       // ticks the button has been released, saturates at T_REL
+    always @(posedge clk)
+        if (!rst_n) begin
+            btn_q <= 1'b1; rel_t <= 0;          // a button held at power-on is no press
+        end else begin
+            btn_q <= reset_btn;
+            rel_t <= reset_btn ? 0 : (rel_t >= T_REL ? T_REL : rel_t + 1'b1);
+        end
+    wire btn_rise    = reset_btn && !btn_q;
+    wire valid_reset = trip && btn_rise && (rel_t >= T_REL) && !c_any
+                       && !relay_fb && pos_valid && hb_armed;
+
+    wire trip_next = !rst_n || c_any || (trip && !valid_reset);
+    always @(posedge clk) trip <= trip_next;
+
+    always @(posedge clk)
+        if (!rst_n)                  cause <= 0;
+        else if (!trip && trip_next) cause <= c_vec;
+        else if (valid_reset)        cause <= 0;
+
+    // Outputs: the relay first, STO T_settle later; a trip drops both at
+    // once, in the same edge that sets the latch.
+    reg [WSET-1:0] settle_t;    // ticks the relay has been commanded, saturates at T_SETTLE
+    reg [WPH-1:0]  ph_t;        // charge-pump phase
+    always @(posedge clk)
+        if (trip_next) begin
+            pump_en <= 1'b0; run_sto <= 1'b0; pump <= 1'b0; settle_t <= 0; ph_t <= 0;
+        end else begin
+            pump_en  <= 1'b1;
+            run_sto  <= pump_en && (settle_t >= T_SETTLE);
+            if (pump_en && settle_t < T_SETTLE) settle_t <= settle_t + 1'b1;
+            if (ph_t >= PUMP_HALF - 1) begin
+                ph_t <= 0; pump <= !pump;
+            end else begin
+                ph_t <= ph_t + 1'b1;
+            end
+        end
+
+    assign trip_led    = trip;
+    assign light_red   = trip || bypass_mon;
+    assign light_green = !trip || bypass_mon;
+
+    // Power-up state (FPGA init values): tripped, both outputs low (R4)
+    initial begin
+        trip = 1'b1; pump_en = 1'b0; run_sto = 1'b0; pump = 1'b0; cause = 0;
+        settle_t = 0; ph_t = 0; over_cnt = 0; rail_cnt = 0; iv = T_MIN;
+        have_last = 1'b0; last_dir = 1'b0; fast_run = 0; f_last = 0;
+        bucket = B_HI[BW-1:0]; hb_q = 1'b0; hb_t = T_HB_MIN; hb_ok_t = 0;
+        adc_t = 0; rly_t = 0; btn_q = 1'b1; rel_t = 0;
+    end
+
+`ifdef FORMAL
+    // ==================================================================
+    // Formal properties P1 to P12 (specification, section 7), proved by
+    // k-induction with SymbiYosys. Each m_* register is a reference
+    // monitor written from the specification's words; the m_* == ...
+    // assertions tie it to the design so that the induction closes.
+    // ==================================================================
+    reg f_past_valid = 1'b0;
+    always @(posedge clk) f_past_valid <= 1'b1;
+    // Traces start at power-on (R4); the induction step ignores this.
+    always @(*) if (!f_past_valid) assume(!rst_n);
+    reg past_rst_n = 1'b0;
+    always @(posedge clk) past_rst_n <= rst_n;
+    wire live = f_past_valid && past_rst_n;     // previous tick was out of reset
+
+    // Heartbeat monitor (P4, P9): ticks since the previous edge, saturating
+    // at T_hb_max; an edge must come T_hb_min to T_hb_max after the last one
+    reg           m_hbq = 1'b0;
+    reg [WHB-1:0] m_since = T_HB_MIN;
+    wire m_edge    = hb ^ m_hbq;
+    wire m_hbfault = (!m_edge && m_since >= T_HB_MAX) || (m_edge && m_since < T_HB_MIN);
+    always @(posedge clk)
+        if (!rst_n) begin m_hbq <= hb; m_since <= T_HB_MIN; end
+        else begin
+            m_hbq <= hb;
+            if (m_edge) m_since <= 1; else if (m_since < T_HB_MAX) m_since <= m_since + 1'b1;
+        end
+
+    // P1 Safe outputs: tripped means no torque path and no pump drive
+    always @(*) if (trip) assert(!run_sto && !pump_en && !pump);
+
+    // P2 Power-on: the latch is set after por_n
+    always @(posedge clk) if (f_past_valid && !$past(rst_n)) assert(trip);
+
+    // P3 Latching: a trip clears only through a valid reset
+    always @(posedge clk)
+        if (live && $past(trip) && !$past(valid_reset)) assert(trip);
+
+    // P4 Valid reset: every clearing of the latch needs a debounced rising
+    // edge after T_rel of release, no active condition, relay_fb open, a
+    // valid position and T_arm of valid heartbeat
+    reg [WREL-1:0] m_rel;
+    reg            m_btn;
+    always @(posedge clk)
+        if (!rst_n) begin m_btn <= 1'b1; m_rel <= 0; end
+        else begin
+            m_btn <= reset_btn;
+            if (reset_btn) m_rel <= 0; else if (m_rel < T_REL) m_rel <= m_rel + 1'b1;
+        end
+    reg [WARM-1:0] m_hbok;      // ticks without a heartbeat fault (P9 monitor below)
+    always @(posedge clk)
+        if (!rst_n || m_hbfault) m_hbok <= 0; else if (m_hbok < T_ARM) m_hbok <= m_hbok + 1'b1;
+    always @(posedge clk)
+        if (live && $past(trip) && !trip)
+            assert($past(reset_btn && !m_btn && m_rel >= T_REL && !c_any
+                         && !relay_fb && pos_valid && m_hbok >= T_ARM));
+    always @(*) begin
+        assert(m_rel == rel_t);
+        assert(m_btn == btn_q);
+        assert(m_hbok == hb_ok_t);
+    end
+
+    // P5 Force: N_F consecutive samples above F_max set the latch by the next cycle
+    reg [WNF-1:0] m_over;
+    always @(posedge clk)
+        if (!rst_n) m_over <= 0;
+        else if (f_valid) begin
+            if (f_val > F_MAX || f_val < -F_MAX) begin
+                if (m_over < N_F) m_over <= m_over + 1'b1;
+            end else m_over <= 0;
+        end
+    always @(posedge clk)
+        if (live && $past(f_valid && (f_val > F_MAX || f_val < -F_MAX) && m_over >= N_F - 1))
+            assert(trip);
+    always @(*) assert(m_over == over_cnt);
+
+    // P6 Speed: K_v consecutive same-direction counts closer than T_min
+    // set the latch by the next cycle
+    reg [WIV-1:0] m_gap;        // ticks since the last count, saturates at T_MIN
+    reg           m_have, m_dir;
+    reg [WKV-1:0] m_run;
+    wire m_fast = m_have && (cnt_dir == m_dir) && (m_gap < T_MIN);
+    always @(posedge clk)
+        if (!rst_n) begin m_gap <= T_MIN; m_have <= 1'b0; m_dir <= 1'b0; m_run <= 0; end
+        else if (cnt_step) begin
+            m_gap <= 0; m_have <= 1'b1; m_dir <= cnt_dir;
+            if (!m_fast) m_run <= 0; else if (m_run < K_V) m_run <= m_run + 1'b1;
+        end else if (m_gap < T_MIN) m_gap <= m_gap + 1'b1;
+        else m_run <= 0;
+    always @(posedge clk)
+        if (live && $past(cnt_step && m_fast && m_run >= K_V - 1)) assert(trip);
+    always @(*) begin
+        assert(m_gap == iv);
+        assert(m_have == have_last);
+        assert(!m_have || m_dir == last_dir);
+        assert(m_run == fast_run);
+    end
+
+    // P7 Workspace: an invalid position or one outside [theta_min, theta_max]
+    // sets the latch by the next cycle
+    always @(posedge clk)
+        if (live && $past(!pos_valid || pos < TH_MIN || pos > TH_MAX)) assert(trip);
+
+    // P8 Energy: B < 0 sets the latch by the next cycle. The bucket gains
+    // at most one unit (P_avg dt) per tick and loses at least the work
+    // charged, so before a trip the energy counted over any interval T is
+    // at most B_max + P_avg T plus one count of work.
+    always @(posedge clk)
+        if (live && $past(bucket < 0)) assert(trip);
+    always @(posedge clk)
+        if (live) begin
+            assert(bucket <= $past(bucket) + 1);
+            if ($past(b_sum) >= B_LO)
+                assert(bucket <= $past(bucket) + 1 - $signed({1'b0, $past(w)}));
+        end
+    // work is charged only when the count goes the way the force pushes
+    always @(*) if (!pushes) assert(w == 0);
+
+    // P9 Heartbeat: no edge within T_hb_max, or an edge before T_hb_min,
+    // sets the latch by the next cycle (monitor at the top of this section)
+    always @(posedge clk)
+        if (live && $past(m_hbfault)) assert(trip);
+    always @(*) begin
+        assert(m_hbq == hb_q);
+        assert(m_since == hb_t);
+        assert(hb_t >= 1);
+    end
+
+    // P10 Sensor health: each SF6 fault sets the latch by the next cycle
+    reg [WADC-1:0] m_adc;
+    always @(posedge clk)
+        if (!rst_n || f_valid) m_adc <= 0; else if (m_adc < T_ADC_TO) m_adc <= m_adc + 1'b1;
+    reg [WNF-1:0] m_rail;
+    always @(posedge clk)
+        if (!rst_n) m_rail <= 0;
+        else if (f_valid) begin
+            if (!adc_rail) m_rail <= 0; else if (m_rail < N_F) m_rail <= m_rail + 1'b1;
+        end
+    reg [WRLY-1:0] m_rly;
+    always @(posedge clk)
+        if (!rst_n || relay_fb == pump_en) m_rly <= 0; else if (m_rly < T_RELAY) m_rly <= m_rly + 1'b1;
+    always @(posedge clk)
+        if (live) begin
+            if ($past(m_adc >= T_ADC_TO))                       assert(trip);  // data-ready missing
+            if ($past(f_valid && adc_rail && m_rail >= N_F - 1)) assert(trip);  // ADC at a rail
+            if ($past(enc_illegal))                             assert(trip);  // illegal quadrature
+            if ($past(pos_mismatch))                            assert(trip);  // abs and inc disagree
+            if ($past(m_rly >= T_RELAY))                        assert(trip);  // relay_fb (R3)
+            if ($past(!estop_ok))                               assert(trip);  // e-stop open (R5)
+        end
+    always @(*) begin
+        assert(m_adc == adc_t);
+        assert(m_rail == rail_cnt);
+        assert(m_rly == rly_t);
+    end
+
+    // P11 No overflow: every counter and accumulator saturates
+    always @(*) begin
+        assert(over_cnt <= N_F);
+        assert(rail_cnt <= N_F);
+        assert(iv <= T_MIN);
+        assert(fast_run <= K_V);
+        assert(hb_t <= T_HB_MAX);
+        assert(hb_ok_t <= T_ARM);
+        assert(adc_t <= T_ADC_TO);
+        assert(rly_t <= T_RELAY);
+        assert(rel_t <= T_REL);
+        assert(settle_t <= T_SETTLE);
+        assert(ph_t < PUMP_HALF);
+        assert(bucket <= B_HI && bucket >= B_LO);
+    end
+
+    // P12 Output order: run_sto rises only after the relay pump has run for
+    // T_settle; a trip drops both in the same cycle
+    reg [WSET-1:0] m_pumped = 0; // consecutive ticks with pump_en, saturates at T_SETTLE
+    always @(posedge clk)
+        if (!pump_en) m_pumped <= 0; else if (m_pumped < T_SETTLE) m_pumped <= m_pumped + 1'b1;
+    always @(*) begin
+        if (run_sto) assert(pump_en && m_pumped >= T_SETTLE);
+        if (!pump_en) assert(settle_t == 0 && !run_sto);
+        if (pump_en) assert(m_pumped == settle_t);
+        assert(pump_en == !trip);
+    end
+
+    // Power-up state of the monitors, matching the design's
+    initial begin
+        m_rel = 0; m_btn = 1'b1; m_hbok = 0; m_over = 0; m_gap = T_MIN; m_have = 1'b0;
+        m_dir = 1'b0; m_run = 0; m_adc = 0; m_rail = 0; m_rly = 0;
+    end
+
+    // Covers: the run state is reachable, each cause trips it from a run,
+    // and a reset follows a trip
+    reg [1:0] m_runs = 0;
+    always @(posedge clk) if (!$past(run_sto) && run_sto && m_runs < 3) m_runs <= m_runs + 1'b1;
+    always @(posedge clk) begin
+        cover(run_sto);
+        cover(m_runs == 2);
+        if (f_past_valid && $past(run_sto) && trip) begin
+            cover(cause[0]);  cover(cause[1]);  cover(cause[2]);  cover(cause[3]);
+            cover(cause[4]);  cover(cause[5]);  cover(cause[6]);  cover(cause[7]);
+            cover(cause[8]);  cover(cause[9]);  cover(cause[10]);
+        end
+    end
+`endif
+endmodule
+`default_nettype wire

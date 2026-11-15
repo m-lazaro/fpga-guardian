@@ -1,0 +1,8 @@
+# SymbiYosys work directories
+formal/*_prove/
+formal/*_bmc/
+formal/*_cover/
+# Verilator and simulation output
+obj_dir/
+*.vcd
+*.fst
