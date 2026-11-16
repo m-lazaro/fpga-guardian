@@ -28,7 +28,7 @@ module guardian_top (
     output wire                         light_red,
     output wire                         light_green,
     output wire                         cal_en,      // load-cell calibration resistor (deviation D2)
-    output wire                  [11:0] cause,       // for the logger
+    output wire                  [12:0] cause,       // for the logger
     output wire                         tripped
 );
     // Power-on reset and asynchronous inputs, each through two flops

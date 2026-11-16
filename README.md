@@ -19,8 +19,9 @@ embargo until preprint 0).
 | Bounded check and covers (short timers) | pass; every trip cause and a reset after a trip are reachable |
 | Top level: power-on reset, synchronisers, quadrature decoder, position tracker, ADC front end | written; the whole guardian proved, including pin-to-latch latency |
 | Load-cell self-test at every reset (deviation D2) | written; P4 and the new P13 proved |
+| SF8 force oscillation (deviation D4) | written; P14 proved |
 | SPI masters for the ADC and the absolute encoder, UART logger | to do, once the parts are chosen |
-| Closed-loop simulation (Verilator) for preprint 0 | to do |
+| Closed-loop simulation (Verilator) for preprint 0 | bench model running (`sim/bench.cpp`, `make sim`); one run of each fault done; the campaign waits on two decisions (see below) |
 | Synthesis for the Lattice part (iCE40 or ECP5) | to do |
 
 ## Layout
@@ -67,9 +68,31 @@ few steps, and every timer and accumulator is bounded (P11). Deliberately
 broken copies of the core make `bmc` fail with a counterexample: force left
 out of the latch fails P5, STO kept high on a trip fails P1, a reset that
 skips the load-cell self-test and a self-test that always passes both fail
-P13.
+P13, and an oscillation left out of the latch or counted without its swing
+fails P14.
 
 Changes to the registered documents are logged in `doc/deviations.md`.
+
+## First simulation runs (16 November 2026, seed 1)
+
+The bench model runs the RTL at 12 MHz inside a model of the motor, the
+driver, the relay with dynamic braking, the link with padded stops, the arm
+dummy (2 kg, 30 N/m, 10 N s/m) and a 1 kHz impedance controller, at about
+a third of real time per core.
+
+| Fault | Stopped by | Latency | Note |
+|---|---|---|---|
+| Frozen controller | SF5 heartbeat | 0.3 us | |
+| Runaway | SF2 speed | 0.45 ms | |
+| Unstable loop | SF8 oscillation | 0.25 ms | a 250 Hz chatter under every other limit (D4) |
+| Sign error | SF2 speed | 0.25 ms | peak 43 N at the load cell with braking and pads; 253 N without (D6) |
+| Load cell opened | SF6 rail | 0.49 ms | |
+| Load cell shorted | not in the run | | the next reset's self-test fails (D3) |
+| Encoder channel stuck | SF6 mismatch | 0.04 ms | timed from when it can be seen (D5) |
+
+Next: the run script for the campaign (7 faults x 1,000 seeded runs, about
+seven hours on eight cores), the comparison without the guardian, at least
+1 h of fault-free time, and the analysis script.
 
 ## Notes against specification v0
 

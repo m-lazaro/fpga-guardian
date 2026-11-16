@@ -39,6 +39,9 @@ module guardian_core #(
     parameter integer DCAL_MIN  = `G_DCAL_MIN,  // self-test: step band, force LSBs
     parameter integer DCAL_MAX  = `G_DCAL_MAX,
     parameter integer DCAL_TOL  = `G_DCAL_TOL,  // self-test: return tolerance, force LSBs
+    parameter integer A_OSC     = `G_A_OSC,     // SF8: swing, force LSBs
+    parameter integer N_OSC     = `G_N_OSC,     // SF8: reversals (at least 2)
+    parameter integer T_OSC     = `G_T_OSC,     // SF8: window, ticks
     parameter integer FW        = 16,           // force width
     parameter integer PW        = 16,           // position width
     parameter integer BW        = 25            // bucket width
@@ -71,8 +74,8 @@ module guardian_core #(
     output wire                 light_red,    // R7 state light: red tripped,
     output wire                 light_green,  //   green armed, both (amber) bypassed
     output reg                  cal_en,       // load-cell calibration resistor switched in
-    output wire [11:0]          cause         // [10:0] causes that set the latch (0 = power-on);
-                                              // [11] the last load-cell self-test failed
+    output wire [12:0]          cause         // [11:0] causes that set the latch (0 = power-on);
+                                              // [12] the last load-cell self-test failed
 );
     // ------------------------------------------------------------------
     // Counter widths
@@ -199,8 +202,50 @@ module guardian_core #(
     wire c_estop    = !estop_ok;
 
     // ------------------------------------------------------------------
+    // SF8 Force oscillation (deviation D4): N_OSC reversals of the handle
+    // force within T_OSC, each a swing of more than A_OSC from the last
+    // extreme. A normal reach reverses the force two or three times; a
+    // controller chattering at a high rate reverses it hundreds of times a
+    // second while force, speed and energy stay under their limits.
+    localparam integer WOS = $clog2(T_OSC + 1);
+    localparam [WOS-1:0] T_OSC_W = T_OSC;
+    reg                 osc_up;         // the force has been rising since the last reversal
+    reg signed [FW-1:0] osc_ext;        // its extreme since the last reversal
+    // slice k: ticks since the (k+1)-th latest reversal, minus one; saturates at T_OSC
+    reg [N_OSC*WOS-1:0] osc_ages;
+    wire signed [FW:0] osc_fall = osc_ext - f_val;
+    wire signed [FW:0] osc_rise = f_val - osc_ext;
+    wire osc_rev = f_valid && (osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
+    wire [WOS-1:0] osc_oldest = osc_ages[(N_OSC-1)*WOS +: WOS];
+    wire [WOS-1:0] osc_second = osc_ages[(N_OSC-2)*WOS +: WOS];
+
+    function [WOS-1:0] osc_inc(input [WOS-1:0] a);
+        osc_inc = (a >= T_OSC_W) ? T_OSC_W : a + 1'b1;
+    endfunction
+
+    integer k;
+    always @(posedge clk)
+        if (!rst_n) begin
+            osc_up <= 1'b1; osc_ext <= 0; osc_ages <= {N_OSC{T_OSC_W}};
+        end else begin
+            if (f_valid) begin
+                if (osc_rev) begin
+                    osc_up <= !osc_up; osc_ext <= f_val;
+                end else if (osc_up ? (f_val > osc_ext) : (f_val < osc_ext)) begin
+                    osc_ext <= f_val;
+                end
+            end
+            osc_ages[0 +: WOS] <= osc_rev ? {WOS{1'b0}} : osc_inc(osc_ages[0 +: WOS]);
+            for (k = 1; k < N_OSC; k = k + 1)
+                osc_ages[k*WOS +: WOS] <= osc_rev ? osc_inc(osc_ages[(k-1)*WOS +: WOS])
+                                                  : osc_inc(osc_ages[k*WOS +: WOS]);
+        end
+    // the N_OSC latest reversals span less than T_OSC ticks
+    wire c_osc = (osc_oldest < T_OSC) || (osc_rev && osc_second < T_OSC - 1);
+
+    // ------------------------------------------------------------------
     // SF7 Latch and reset
-    wire [10:0] c_vec = {c_estop, c_relay, c_mismatch, c_illegal, c_rail, c_adc,
+    wire [11:0] c_vec = {c_osc, c_estop, c_relay, c_mismatch, c_illegal, c_rail, c_adc,
                          c_hb, c_energy, c_ws, c_speed, c_force};
     wire c_any = |c_vec;
 
@@ -293,7 +338,7 @@ module guardian_core #(
     wire trip_next   = !rst_n || c_any || (trip && !valid_reset);
     always @(posedge clk) trip <= trip_next;
 
-    reg [10:0] cause_r;
+    reg [11:0] cause_r;
     always @(posedge clk)
         if (!rst_n)                  cause_r <= 0;
         else if (!trip && trip_next) cause_r <= c_vec;
@@ -327,6 +372,7 @@ module guardian_core #(
         trip = 1'b1; pump_en = 1'b0; run_sto = 1'b0; pump = 1'b0; cause_r = 0;
         cal_en = 1'b0; st = ST_IDLE; cs_t = 0; n_s = 0; acc = 0; s_base = 0; s_on = 0;
         cal_pass = 1'b0; cal_fail = 1'b0;
+        osc_up = 1'b1; osc_ext = 0; osc_ages = {N_OSC{T_OSC_W}};
         settle_t = 0; ph_t = 0; over_cnt = 0; rail_cnt = 0; iv = T_MIN;
         have_last = 1'b0; last_dir = 1'b0; fast_run = 0; f_last = 0;
         bucket = B_HI[BW-1:0]; hb_q = 1'b0; hb_t = T_HB_MIN; hb_ok_t = 0;
@@ -540,6 +586,35 @@ module guardian_core #(
         assert(pump_en == !trip);
     end
 
+    // P14 Force oscillation (deviation D4): the oscillation condition sets
+    // the latch by the next cycle; it never holds before N_osc reversals
+    // have happened; each reversal is a swing of more than A_osc against the
+    // current direction, from the extreme
+    reg [7:0] m_nrev = 0;       // reversals since power-on, saturates at 255
+    always @(posedge clk)
+        if (!rst_n) m_nrev <= 0;
+        else if (osc_rev && m_nrev < 255) m_nrev <= m_nrev + 1'b1;
+    always @(posedge clk)
+        if (live && $past(c_osc)) assert(trip);
+    always @(*) begin
+        if (c_osc) assert(m_nrev + osc_rev >= N_OSC);
+        if (osc_rev) assert(osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
+    end
+    // P11 for SF8: every age saturates, older reversals are never younger,
+    // and a slot holds an age only once that many reversals have happened
+    genvar gk;
+    generate
+        for (gk = 0; gk < N_OSC; gk = gk + 1) begin : g_osc_inv
+            always @(*) begin
+                assert(osc_ages[gk*WOS +: WOS] <= T_OSC);
+                if (osc_ages[gk*WOS +: WOS] < T_OSC) assert(m_nrev >= gk + 1);
+            end
+            if (gk > 0) begin : g_order
+                always @(*) assert(osc_ages[(gk-1)*WOS +: WOS] <= osc_ages[gk*WOS +: WOS]);
+            end
+        end
+    endgenerate
+
     // Power-up state of the monitors, matching the design's
     initial begin
         m_rel = 0; m_btn = 1'b1; m_hbok = 0; m_over = 0; m_gap = T_MIN; m_have = 1'b0;
@@ -557,7 +632,7 @@ module guardian_core #(
         if (f_past_valid && $past(run_sto) && trip) begin
             cover(cause[0]);  cover(cause[1]);  cover(cause[2]);  cover(cause[3]);
             cover(cause[4]);  cover(cause[5]);  cover(cause[6]);  cover(cause[7]);
-            cover(cause[8]);  cover(cause[9]);  cover(cause[10]);
+            cover(cause[8]);  cover(cause[9]);  cover(cause[10]); cover(cause[11]);
         end
     end
 `endif

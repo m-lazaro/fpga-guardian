@@ -39,6 +39,14 @@ CAL_RET_N = 1.0                # accepted return error, N
 CAL_SETTLE_S = 5e-3            # wait after each switch, for the ADC filter
 N_CAL = 8                      # samples summed per reading
 
+# SF8 force oscillation (deviation D4): OSC_COUNT reversals of the handle
+# force within OSC_WINDOW_S, each a swing of more than OSC_SWING_N from the
+# last extreme. Trips on oscillations above 40 Hz with swings over 10 N; a
+# normal reach reverses the force two or three times.
+OSC_SWING_N = 10.0
+OSC_COUNT = 8
+OSC_WINDOW_S = 0.100
+
 # Front ends; placeholders until the parts are chosen with the phase 1 order
 ABS_BITS = 14                  # absolute encoder, single turn (2^14 = 16,384)
 ABS_CENTRE = 8_192             # absolute reading at the workspace centre (bench calibration)
@@ -95,6 +103,11 @@ dcal_tol = math.ceil(CAL_RET_N / F_LSB_N)
 t_cal_set = ticks(CAL_SETTLE_S)
 assert CAL_DF_N * (1 + CAL_BAND) < F_MAX_N / 2, "the shunt step must stay well below F_max"
 
+# SF8
+a_osc = round(OSC_SWING_N / F_LSB_N)
+t_osc = ticks(OSC_WINDOW_S)
+assert OSC_COUNT >= 2 and 0 < a_osc < 2 ** (FW - 1)
+
 # Front ends
 t_abs_to = ABS_TIMEOUT_READINGS * math.ceil(CLK_HZ / ABS_HZ)
 adc_gain = round(ADC_FS_N / F_LSB_N / 2 ** (ADC_BITS - 1) * 2**16)
@@ -132,6 +145,9 @@ out = [
     ("G_DCAL_MIN", dcal_min, f"self-test: step at least {CAL_DF_N * (1 - CAL_BAND)} N"),
     ("G_DCAL_MAX", dcal_max, f"self-test: step at most {CAL_DF_N * (1 + CAL_BAND)} N"),
     ("G_DCAL_TOL", dcal_tol, f"self-test: return within {CAL_RET_N} N"),
+    ("G_A_OSC", a_osc, f"SF8: swing of more than {OSC_SWING_N} N"),
+    ("G_N_OSC", OSC_COUNT, "SF8: reversals"),
+    ("G_T_OSC", t_osc, f"SF8: within {OSC_WINDOW_S * 1e3} ms"),
     ("G_ABS_BITS", ABS_BITS, "absolute encoder bits, single turn"),
     ("G_ABS_CENTRE", ABS_CENTRE, "absolute reading at the workspace centre"),
     ("G_POS_TOL", POS_TOL, "SF6: allowed |incremental - absolute|, counts"),

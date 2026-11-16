@@ -7,7 +7,16 @@ export PATH := $(OSS_CAD)/bin:$(PATH)
 RTL := rtl/sync2.v rtl/quad_decoder.v rtl/pos_tracker.v rtl/adc_front.v \
        rtl/guardian_core.v rtl/guardian_top.v
 
-.PHONY: all params lint prove bmc cover prove-top cover-top formal clean
+.PHONY: all params lint prove bmc cover prove-top cover-top formal sim clean
+
+# Closed-loop bench model around the RTL (protocol v0, section 4)
+SIM_DIR := sim/build
+sim: $(SIM_DIR)/bench
+
+$(SIM_DIR)/bench: $(RTL) rtl/guardian_params.vh sim/bench.cpp
+	verilator --cc --exe --build -O3 --x-assign fast --x-initial fast -Wno-WIDTH \
+	  -CFLAGS "-O2 -march=native" -Irtl --top-module guardian_top -Mdir $(SIM_DIR) \
+	  -o bench $(RTL) sim/bench.cpp
 
 all: lint formal
 
@@ -38,4 +47,4 @@ cover-top:
 formal: prove bmc cover prove-top cover-top
 
 clean:
-	rm -rf formal/*/ obj_dir
+	rm -rf formal/*/ obj_dir $(SIM_DIR)
