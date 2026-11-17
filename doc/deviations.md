@@ -85,6 +85,15 @@ changed, why and what it affects. The log is reported with the results
   could be seen, the latency was 0.04 ms (seed 1).
 - **Affects:** test protocol, sections 3 (latency timed from) and 6.
 - Approved by the author on 16 November 2026.
+- **Corrected on 16 November 2026, before the campaign:** a dry run with
+  another master seed (1) showed two faults in the reference channel, not in
+  the guardian. The reference decoder started from the stuck channel, so it
+  missed the one step that the fault itself causes, and it compared with the
+  true position every microsecond instead of with the absolute readings. The
+  latency came out at 1.52 ms in one run and -0.24 ms in another. The
+  reference decoder now starts from the channels the guardian saw last, and
+  the comparison is made at each absolute reading (10 kHz), as this entry
+  says. The same two runs give 0.0002 ms.
 
 ## D6 (16 November 2026): passive dynamic braking and padded stops
 
@@ -109,3 +118,73 @@ changed, why and what it affects. The log is reported with the results
   while tripped); test protocol, section 9 (coast-down test) and the
   position of the current probe.
 - Approved by the author on 16 November 2026.
+
+## D7 (16 November 2026): how the simulation campaign is run
+
+- **Change:** five points that the protocol leaves open for the simulation
+  campaign, fixed before its first run.
+  1. **Blocks.** One bench invocation per block runs the history up to the
+     onset once, then forks one branch per fault and condition, so the
+     fourteen runs of a block share the same history up to the fault. Each
+     block has its own seed, derived from the master seed; the 1,000 blocks
+     give 1,000 runs per fault and condition, independent from one block to
+     the next. As the faults of a block start from the same state, the
+     order within a block (section 4: Order) has no meaning in simulation.
+     The guardian and the baseline runs of a block also share their history,
+     as section 4 asks ("the same runs, with the same seeds").
+  2. **The baseline.** From the onset the guardian is disconnected: STO
+     stays enabled and the relay closed, so there is no dynamic braking. The
+     controller enforces the guardian's force, speed, workspace, energy and
+     oscillation limits (SF8 included, since D4 added it to the guardian) at
+     its 1 kHz rate, on its own encoder and its filtered speed. It has no
+     load cell (specification, section 3), so its force and energy limits
+     use the force it commands. When a limit is crossed it latches a stop
+     and commands zero torque. The faults in the controller are injected in
+     its control law, upstream of these checks, which stay intact: the most
+     favourable case for the baseline. A frozen controller also freezes its
+     checks. The driver keeps its current limit. It is not chosen yet, so
+     the comparison runs without a command timeout; `--cmd-timeout` repeats
+     it with one once the driver is known. The faults in the guardian's own
+     sensors do not reach the controller, which does not read them; the
+     baseline runs them as registered and reports that nothing stops them.
+  3. **The guardian runs** keep the controller without software limits, so
+     that every stop in them is the guardian's.
+  4. **Fault-free time:** 16 runs of 240 s of motion, 64 min in all. The
+     histories before the onsets add about 1.7 h, reported apart.
+  5. **Stopping rule:** section 8 is a rule for the bench. The simulation
+     runs every block even after a miss, and every run is reported.
+- **Also, before the campaign:** the bench model's t_trip now follows
+  section 5 to the letter (run_sto low and the last edge of run_relay,
+  whichever comes later); this moves it by at most one 83 ns tick.
+- **Why:** section 4 says what the comparison measures, but not how the
+  controller's limits and the faults meet. These choices favour the
+  baseline, so the comparison cannot overstate what the guardian adds.
+  Blocks also cut the campaign from about fourteen hours to about four.
+- **Affects:** test protocol, sections 4, 6 and 8. Nothing in the guardian.
+- Approved by the author on 17 November 2026.
+
+## D8 (16 November 2026): SF8 restarts at each arming
+
+- **Change:** while the guardian is tripped, the reversal detector of SF8
+  is held at rest: it counts no reversals and its history is cleared, so it
+  restarts at each arming. A new assertion under P14 checks that a cycle
+  after being tripped the detector is at rest.
+- **Why:** SF8 counts alternating swings, so its state carries a direction
+  (expecting a fall or a rise). The load-cell self-test at each reset (D2)
+  adds a 20 N step that only the guardian sees. The detector counts it and
+  is left expecting a rise, while the force itself has not moved. If no
+  large swing realigns it before an oscillation starts, the guardian misses
+  the oscillation's first reversal and trips one reversal late. In a timing
+  run with master seed 2, before the campaign, one unstable-loop run of 16
+  tripped 1.375 ms after the reference criterion, against the 1 ms
+  criterion. With the change, that run and 55 others (master seeds 2 and 3)
+  trip 0.250 ms after it, the delay of the ADC's filter.
+- **Tried and dropped:** a swing setpoint 0.5 N below the 10 N criterion,
+  as an allowance for the guardian's measurement error. It left runs out of
+  phase instead of fewer: swings between 9.5 and 10 N in normal reaching
+  flip the guardian's direction but not the reference's.
+- **Limit:** a swing within the ADC noise of 10 N can still be counted on
+  one side and not the other; none was in the 56 runs.
+- **Affects:** specification, sections 5 (SF8) and 7 (P14). Nothing in the
+  protocol.
+- Approved by the author on 17 November 2026.

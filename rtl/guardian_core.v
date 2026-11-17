@@ -207,6 +207,9 @@ module guardian_core #(
     // extreme. A normal reach reverses the force two or three times; a
     // controller chattering at a high rate reverses it hundreds of times a
     // second while force, speed and energy stay under their limits.
+    // While tripped the detector is held at rest, so it restarts at each
+    // arming: the load-cell self-test's shunt step (D2), which only the
+    // guardian sees, cannot leave it out of phase with the force (D8).
     localparam integer WOS = $clog2(T_OSC + 1);
     localparam [WOS-1:0] T_OSC_W = T_OSC;
     reg                 osc_up;         // the force has been rising since the last reversal
@@ -215,7 +218,7 @@ module guardian_core #(
     reg [N_OSC*WOS-1:0] osc_ages;
     wire signed [FW:0] osc_fall = osc_ext - f_val;
     wire signed [FW:0] osc_rise = f_val - osc_ext;
-    wire osc_rev = f_valid && (osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
+    wire osc_rev = f_valid && !trip && (osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
     wire [WOS-1:0] osc_oldest = osc_ages[(N_OSC-1)*WOS +: WOS];
     wire [WOS-1:0] osc_second = osc_ages[(N_OSC-2)*WOS +: WOS];
 
@@ -225,7 +228,7 @@ module guardian_core #(
 
     integer k;
     always @(posedge clk)
-        if (!rst_n) begin
+        if (!rst_n || trip) begin
             osc_up <= 1'b1; osc_ext <= 0; osc_ages <= {N_OSC{T_OSC_W}};
         end else begin
             if (f_valid) begin
@@ -600,6 +603,10 @@ module guardian_core #(
         if (c_osc) assert(m_nrev + osc_rev >= N_OSC);
         if (osc_rev) assert(osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
     end
+    // D8: a cycle after being tripped, the detector is at rest
+    always @(posedge clk)
+        if (live && $past(trip))
+            assert(osc_up && osc_ext == 0 && osc_ages == {N_OSC{T_OSC_W}});
     // P11 for SF8: every age saturates, older reversals are never younger,
     // and a slot holds an age only once that many reversals have happened
     genvar gk;

@@ -4,15 +4,37 @@
 //
 // One run: power-on, arming with the load-cell self-test, minimum-jerk
 // reaches, one fault at a random onset (2-10 s after the motion starts),
-// and the stop. It prints one CSV line (see HEADER).
+// and the stop. It prints one CSV line per condition (see HEADER).
 //
-//   bench <fault> <seed>          fault run
-//   bench none <seed> <seconds>   fault-free run, counts trips
-//   bench header                  prints the CSV header
+//   bench block <seed> [options]            every fault in both conditions
+//   bench <fault> <seed> [options]          one fault
+//   bench none <seed> <seconds> [options]   fault-free run, counts trips
+//   bench header                            prints the CSV header
+//
+// A block runs the history up to the onset once, then forks one branch per
+// fault and condition, so that its fourteen runs share the same history up
+// to the fault (deviation D7). With the guardian, the guardian cuts torque;
+// without it (baseline), the guardian is disconnected at the onset and only
+// the controller's software limits and the driver act (protocol, section 4).
+//
+// Options:
+//   --mode guardian|baseline|both
+//       the conditions of a one-fault run (default guardian)
+//   --trace-dir DIR
+//       writes DIR/<condition>/<fault>/<seed>.f32: 1 ms bins from 0.1 s
+//       before the onset to 3 s after it, TRACE_CH float32 per bin (force
+//       min and max, speed min and max, energy delivered, motor current);
+//       bins after the end of the run are NaN.
+//   --cmd-timeout S
+//       the driver's command timeout, in s; 0 (default) means none.
 //
 // Faults: frozen, runaway, unstable, sign, lc_open, lc_short, enc_stuck.
 // Every physical value below is a placeholder until the parts are chosen
 // and the bench is measured; each says what will fix it.
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +43,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <vector>
 
 #include "Vguardian_top.h"
 #include "verilated.h"
@@ -85,6 +108,15 @@ constexpr double NOISE_F = 0.05;    // N rms at the guardian's ADC
 constexpr double ADC_DELAY = 250e-6;// s, ADC digital filter
 constexpr double CAL_STEP = 20.0;   // N equivalent of the shunt (deviation D2)
 
+// --- Traces (protocol, section 7: every run's traces aligned at the onset) ---
+constexpr double TRACE_PRE = 0.1, TRACE_POST = 3.0, TRACE_DT = 1e-3;   // s
+constexpr int TRACE_BINS = 3100, TRACE_CH = 6;
+static_assert(TRACE_BINS * TRACE_DT > TRACE_PRE + TRACE_POST - 1e-9, "trace window");
+
+// --- Baseline stop causes (the cause column of baseline lines) ---------------
+constexpr unsigned SW_FORCE = 1, SW_SPEED = 2, SW_WS = 4, SW_ENERGY = 8, SW_OSC = 16,
+                   DRV_TIMEOUT = 32;
+
 // --- Controller ------------------------------------------------------------
 constexpr double K_IMP = 500.0, B_IMP = 40.0;  // impedance, N/m and N s/m
 constexpr double F_CAP = 45.0;                 // controller force cap, N
@@ -94,6 +126,20 @@ constexpr double D_MIN = 0.05;                 // shortest reach, m
 constexpr double PAUSE = 0.3;                  // s between reaches
 
 enum class Fault { None, Frozen, Runaway, Unstable, Sign, LcOpen, LcShort, EncStuck };
+enum class Mode { Guardian, Baseline, Both };
+
+Mode parse_mode(const char* s) {
+    const std::string m(s);
+    if (m == "guardian") return Mode::Guardian;
+    if (m == "baseline") return Mode::Baseline;
+    if (m == "both") return Mode::Both;
+    std::fprintf(stderr, "unknown mode %s\n", s);
+    std::exit(2);
+}
+
+constexpr Fault ALL_FAULTS[] = {Fault::Frozen, Fault::Runaway, Fault::Unstable, Fault::Sign,
+                                Fault::LcOpen, Fault::LcShort, Fault::EncStuck};
+using Branch = std::pair<Fault, bool>;   // a fault, and true for the run without the guardian
 
 Fault parse_fault(const char* s) {
     const std::string f(s);
@@ -109,23 +155,55 @@ Fault parse_fault(const char* s) {
     std::exit(2);
 }
 
+// detected: a protective stop after the onset (guardian: its latch;
+// baseline: the software stop or the driver's timeout). cause: the
+// guardian's cause bits, or the SW_* bits in a baseline line. false_trips:
+// guardian trips before the onset, or in a fault-free run. sw_false_trips:
+// stops the software limits would have made there.
 const char* HEADER =
-    "fault,seed,onset_s,detected,cause,t_cond_s,t_trip_s,latency_ms,t_open_s,"
-    "t_zero_s,removal_ms,peak_force_n,peak_speed_mps,energy_j,selftest_failed,"
-    "false_trips,sim_s";
+    "condition,fault,seed,t_start_s,onset_s,detected,cause,t_cond_s,t_trip_s,latency_ms,t_open_s,"
+    "t_zero_s,removal_ms,peak_force_n,peak_speed_mps,energy_j,energy_max_j,selftest_failed,"
+    "false_trips,sw_false_trips,armed,sim_s";
 
 int floor_count(double th) { return static_cast<int>(std::floor(th / DTH)); }
 
+// SF8's rule on a sampled force: a reversal is a swing of more than A_OSC
+// from the last extreme; true once N_OSC reversals fall within T_OSC
+struct Osc {
+    bool up = true;
+    double ext = 0.0, t[N_OSC] = {};
+    int n = 0;
+    bool update(double f, double now) {
+        if (up ? (ext - f > A_OSC) : (f - ext > A_OSC)) {
+            up = !up;
+            ext = f;
+            for (int k = N_OSC - 1; k > 0; --k) t[k] = t[k - 1];
+            t[0] = now;
+            if (n < N_OSC) ++n;
+            return n >= N_OSC && t[0] - t[N_OSC - 1] < T_OSC;
+        }
+        if (up ? f > ext : f < ext) ext = f;
+        return false;
+    }
+};
+
 class Bench {
 public:
-    Bench(Fault fault, uint64_t seed) : fault_(fault), seed_(seed), rng_(seed) {
+    Bench(uint64_t seed, std::string trace_dir, double cmd_timeout)
+        : seed_(seed), rng_(seed), trace_dir_(std::move(trace_dir)), cmd_timeout_(cmd_timeout) {
         top_ = std::make_unique<Vguardian_top>();
         delay_.fill_n = static_cast<int>(ADC_DELAY / DT);
         trace_ = std::getenv("BENCH_TRACE") != nullptr;   // 0.5 ms trace for 1.5 s after onset
+        if (!trace_dir_.empty()) {
+            bins_.assign(static_cast<size_t>(TRACE_BINS) * TRACE_CH, NAN);
+            bin_seen_.assign(TRACE_BINS, 0);
+        }
     }
 
-    // Fault run: returns the CSV line
-    std::string run_fault() {
+    // Fault runs: the shared history up to the onset, then one branch per
+    // fault and condition, the first in this process and the others in
+    // forked children. Prints one CSV line per branch; returns the status.
+    int run(const std::vector<Branch>& branches) {
         std::uniform_real_distribution<double> onset_d(2.0, 10.0);
         const double onset_after_start = onset_d(rng_);
         std::uniform_int_distribution<int> coin(0, 1);
@@ -135,31 +213,72 @@ public:
 
         // Arm and start the motion
         while (t_start_ < 0 && now() < 1.0) step();
-        if (t_start_ < 0) return line(false, -1);  // never armed
+        if (t_start_ < 0) {                              // never armed: one line per branch
+            for (const Branch& b : branches) {
+                fault_ = b.first;
+                baseline_ = b.second;
+                emit(line(false, -1));
+            }
+            return 0;
+        }
         onset_ = t_start_ + onset_after_start;
+        recording_ = !bins_.empty();
         while (now() < onset_) step();
-        faulty_ = true;
-        if (fault_ == Fault::Frozen) t_cond_ = last_hb_edge_ + T_HB_MAX;
-        if (fault_ == Fault::LcOpen) t_cond_ = onset_;
-        if (fault_ == Fault::EncStuck) {                 // D5: start the reference decoder
+
+        // The branches
+        std::fflush(stdout);
+        std::fflush(stderr);
+        size_t mine = 0;
+        for (size_t k = 1; k < branches.size(); ++k) {
+            const pid_t pid = fork();
+            if (pid < 0) {
+                std::perror("fork");
+                return finish(3);
+            }
+            if (pid == 0) {
+                mine = k;
+                child_ = true;
+                children_.clear();
+                break;
+            }
+            children_.push_back(pid);
+        }
+        fault_ = branches[mine].first;
+        baseline_ = branches[mine].second;
+        if (baseline_) rtl_on_ = false;                  // the guardian is disconnected
+        if (fault_ == Fault::EncStuck) {
+            // D5: the reference decoder starts from the channels the guardian
+            // saw last, so that it also counts the step the fault causes
             ref_inc_ = floor_count(th_);
             ab_prev_ = faulty_ab(ref_inc_);
         }
+        faulty_ = true;
+        if (fault_ == Fault::Frozen) t_cond_ = last_hb_edge_ + T_HB_MAX;
+        if (fault_ == Fault::LcOpen) t_cond_ = onset_;
 
         // Run until the link has stopped after a trip, or 3 s
         const double t_end = onset_ + 3.0;
         while (now() < t_end) {
             step();
+            if (rtl_on_ && !baseline_ && fault_ != Fault::LcShort && t_trip_ >= 0 && t_open_ >= 0 &&
+                t_zero_ >= 0)
+                rtl_on_ = false;
             if (t_trip_ >= 0 && standstill_ >= 0.02 && t_zero_ >= 0) break;
         }
+        recording_ = false;
+        // Protocol, section 5: t_trip is run_sto low and run_relay no longer
+        // toggling (its last edge), whichever comes later
+        if (!baseline_ && t_trip_ >= 0)
+            t_trip_ = std::max(t_sto_off_ >= 0 ? t_sto_off_ : t_trip_, last_relay_edge_);
 
         // D3: a shorted bridge is not seen in the run; the next reset's
         // self-test must fail. End the session with the e-stop, then reset.
         // The CSV keeps the in-run results.
         const bool detected = t_trip_ >= 0;
         int selftest_failed = -1;
-        if (fault_ == Fault::LcShort) {
+        if (fault_ == Fault::LcShort && !baseline_) {
             const double trip = t_trip_, open = t_open_, zero = t_zero_;
+            const double pf = peak_f_, pv = peak_v_, e = energy_, em = energy_max_;
             const unsigned cause = cause_;
             const double t0 = now();
             estop_open_until_ = t0 + 0.05;
@@ -167,8 +286,11 @@ public:
             while (now() < t0 + 0.6) step();
             selftest_failed = (top_->tripped && (top_->cause & 0x1000)) ? 1 : 0;
             t_trip_ = trip; t_open_ = open; t_zero_ = zero; cause_ = cause;
+            peak_f_ = pf; peak_v_ = pv; energy_ = e; energy_max_ = em;
         }
-        return line(detected, selftest_failed);
+        if (!write_trace()) return finish(4);
+        emit(line(detected, selftest_failed));
+        return finish(0);
     }
 
     // Fault-free run of the given length after the motion starts
@@ -183,17 +305,89 @@ public:
 private:
     double now() const { return static_cast<double>(tick_) / CLK_HZ; }
 
+    // A child exits here; the parent waits for every child and fails if any
+    // of them failed
+    int finish(int status) {
+        std::fflush(stdout);
+        if (child_) std::_Exit(status);
+        for (const pid_t pid : children_) {
+            int st = 0;
+            const bool ok = waitpid(pid, &st, 0) >= 0 && WIFEXITED(st);
+            if (status == 0) status = ok ? WEXITSTATUS(st) : 5;
+        }
+        return status;
+    }
+
+    static void emit(const std::string& s) {
+        std::fputs(s.c_str(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+    }
+
+    // One physics step into the 1 ms trace bins
+    void record(double t, double v) {
+        const int b = static_cast<int>(std::floor((t - onset_ + TRACE_PRE) / TRACE_DT));
+        if (b < 0 || b >= TRACE_BINS) return;
+        float* r = &bins_[static_cast<size_t>(b) * TRACE_CH];
+        const float f = static_cast<float>(f_lc_), s = static_cast<float>(v);
+        if (!bin_seen_[b]) {
+            r[0] = r[1] = f;
+            r[2] = r[3] = s;
+            bin_seen_[b] = 1;
+        } else {
+            r[0] = std::min(r[0], f);
+            r[1] = std::max(r[1], f);
+            r[2] = std::min(r[2], s);
+            r[3] = std::max(r[3], s);
+        }
+        r[4] = static_cast<float>(energy_);
+        r[5] = static_cast<float>(i_);
+    }
+
+    // Writes the trace bins (see --trace-dir); false if the file fails
+    bool write_trace() const {
+        if (bins_.empty()) return true;
+        const std::string path =
+            trace_dir_ + "/" + cond() + "/" + name() + "/" + std::to_string(seed_) + ".f32";
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) {
+            std::perror(path.c_str());
+            return false;
+        }
+        const size_t n = std::fwrite(bins_.data(), sizeof(float), bins_.size(), f);
+        return std::fclose(f) == 0 && n == bins_.size();
+    }
+
     // One 12 MHz tick: set the inputs, clock the RTL, update the models
     void step() {
+        if (!rtl_on_ && (tick_ % PHYS_DIV) == 0) {
+            // RTL off: a whole physics step at once. Nothing changes between
+            // physics steps, so this matches stepping tick by tick.
+            physics();
+            if ((tick_ % CTRL_DIV) == 0) controller();
+            if ((tick_ % ADC_DIV) == 0) adc_code();      // the same random draws
+            ++tick_;
+            observe();
+            if (t_trip_ >= 0 && standstill_ > 0) standstill_ += (PHYS_DIV - 1) / CLK_HZ;
+            tick_ += PHYS_DIV - 1;
+            return;
+        }
         const bool phys = (tick_ % PHYS_DIV) == 0;
         if (phys) physics();
         if ((tick_ % CTRL_DIV) == 0) controller();
         drive_inputs();
 
-        top_->clk = 1;
-        top_->eval();
-        top_->clk = 0;
-        top_->eval();
+        // The RTL is not evaluated once its outputs can no longer change
+        // the run: in the baseline, where it is disconnected, and in the
+        // guardian condition once the latch has tripped, the relay is open
+        // and the current is zero (no reset is pressed during a run, and
+        // the latch clears only on a valid reset)
+        if (rtl_on_) {
+            top_->clk = 1;
+            top_->eval();
+            top_->clk = 0;
+            top_->eval();
+        }
         ++tick_;
         observe();
     }
@@ -239,17 +433,20 @@ private:
 
     void physics() {
         const double t = now();
-        // relay on the motor's phase wires (R6), driven through the charge pump
+        // relay on the motor's phase wires (R6), driven through the charge
+        // pump; without the guardian (baseline) it stays closed
         if (top_->run_relay != pump_prev_) last_pump_edge_ = t;
         pump_prev_ = top_->run_relay;
         const bool estop_ok = top_->estop_mon;          // the e-stop cuts both paths (I5)
-        const bool driven = estop_ok && (t - last_pump_edge_) < PUMP_HOLD;
+        const bool driven = estop_ok && (baseline_ || (t - last_pump_edge_) < PUMP_HOLD);
+        const bool dropped = !baseline_ && (t - last_pump_edge_) >= RELAY_DROP;
         drive_time_ = driven ? drive_time_ + DT : 0.0;
         if (!relay_closed_ && drive_time_ >= RELAY_PICK) relay_closed_ = true;
-        if (relay_closed_ && (!estop_ok || (t - last_pump_edge_) >= RELAY_DROP)) relay_closed_ = false;
+        if (relay_closed_ && (!estop_ok || dropped)) relay_closed_ = false;
 
-        // driver: current loop, STO
-        sto_low_ = (top_->run_sto && estop_ok) ? 0.0 : sto_low_ + DT;
+        // driver: current loop, STO, and its command timeout if it has one
+        drv_off_ = cmd_timeout_ > 0 && (t - last_cmd_) > cmd_timeout_;
+        sto_low_ = ((baseline_ || top_->run_sto) && estop_ok && !drv_off_) ? 0.0 : sto_low_ + DT;
         const bool stage_on = sto_low_ < STO_DELAY;
         const double i_cmd = std::max(-I_PEAK, std::min(I_PEAK, tau_cmd_ / KT));
         if (!relay_closed_) {
@@ -281,6 +478,7 @@ private:
         delay_.push(f_lc_ + (top_->cal_en ? CAL_STEP : 0.0));
 
         reference(v);
+        if (recording_) record(t, v);
         if (trace_ && faulty_ && (tick_ % 6000) == 0 && t < onset_ + 1.5)
             std::fprintf(stderr, "t=%.4f cnt=%d v=%.3f F=%.2f tau=%.2f trip=%d run=%d\n", t,
                          floor_count(th_), v, f_lc_, tau_cmd_, top_->tripped, top_->run_sto);
@@ -293,19 +491,7 @@ private:
         if ((tick_ % ADC_DIV) < PHYS_DIV) {
             f_ref_ = f_lc_;
             over_ = (std::fabs(f_ref_) > F_MAX) ? over_ + 1 : 0;
-            // SF8 on the reference force: N_OSC reversals, each a swing of
-            // more than A_OSC from the last extreme, within T_OSC
-            const bool rev = ro_up_ ? (ro_ext_ - f_ref_ > A_OSC) : (f_ref_ - ro_ext_ > A_OSC);
-            if (rev) {
-                ro_up_ = !ro_up_;
-                ro_ext_ = f_ref_;
-                for (int k = N_OSC - 1; k > 0; --k) ro_t_[k] = ro_t_[k - 1];
-                ro_t_[0] = now();
-                if (ro_n_ < N_OSC) ++ro_n_;
-                if (ro_n_ >= N_OSC && ro_t_[0] - ro_t_[N_OSC - 1] < T_OSC) osc_ref_ = true;
-            } else if (ro_up_ ? f_ref_ > ro_ext_ : f_ref_ < ro_ext_) {
-                ro_ext_ = f_ref_;
-            }
+            if (ro_.update(f_ref_, now())) osc_ref_ = true;   // SF8 on the reference force
         }
         bucket_ = std::min(B_MAX, bucket_ + P_AVG * DT);
         if (cnt != ref_cnt_) {
@@ -328,25 +514,32 @@ private:
                 ref_inc_ += quad_step(ab_prev_, ab);
                 ab_prev_ = ab;
             }
-            if (t_cond_ < 0 && std::abs(ref_inc_ - cnt) > POS_TOL) t_cond_ = now();
+            // seen at the absolute readings (10 kHz), where the guardian compares
+            if (t_cond_ < 0 && (tick_ % ABS_DIV) == 0 && std::abs(ref_inc_ - cnt) > POS_TOL)
+                t_cond_ = now();
         }
         if (faulty_) {
             peak_f_ = std::max(peak_f_, std::fabs(f_lc_));
             peak_v_ = std::max(peak_v_, std::fabs(v));
             if (t_trip_ < 0 || standstill_ < 0.02) energy_ += f_lc_ * v * DT;
+            energy_max_ = std::max(energy_max_, energy_);
         }
     }
 
     void controller() {
         const double t = now();
-        if (faulty_ && fault_ == Fault::Frozen) return;   // no heartbeat, last command held
+        if (faulty_ && fault_ == Fault::Frozen) return;   // no heartbeat, no checks, last command held
         hb_ = !hb_;
         last_hb_edge_ = t;
+        last_cmd_ = t;
 
         // the controller's own encoder and a filtered speed
-        const double xc = floor_count(th_) * DTH * R;
+        const int cnt = floor_count(th_);
+        const double xc = cnt * DTH * R;
         v_est_ = 0.5 * v_est_ + 0.5 * (xc - xc_prev_) / (CTRL_DIV / CLK_HZ);
+        const double dx = xc - xc_prev_;
         xc_prev_ = xc;
+        software_limits(cnt, dx);
 
         double xr = 0.0, vr = 0.0, ar = 0.0;
         if (t_start_ >= 0) trajectory(t, xr, vr, ar);
@@ -357,6 +550,34 @@ private:
         f = std::max(-F_CAP, std::min(F_CAP, f));
         tau_cmd_ = f * R;
         if (faulty_ && fault_ == Fault::Runaway) tau_cmd_ = runaway_sign_ * I_PEAK * KT;
+        if (sw_stop_) tau_cmd_ = 0.0;                     // baseline: the software stop holds zero
+        f_cmd_ = tau_cmd_ / R;
+    }
+
+    // The controller's own software limits (protocol, section 4; deviation
+    // D7): the guardian's force, speed, workspace, energy and oscillation
+    // limits, checked every cycle on the controller's own encoder and on the
+    // force it commands, since it has no load cell. They run from the start
+    // of the motion and act only in the baseline, after the onset; before
+    // it they count the stops they would have made.
+    void software_limits(int cnt, double dx) {
+        if (t_start_ < 0) return;
+        unsigned c = 0;
+        sw_over_ = std::fabs(f_cmd_) > F_MAX ? sw_over_ + 1 : 0;
+        if (sw_over_ >= N_F) c |= SW_FORCE;
+        if (std::fabs(v_est_) > V_MAX) c |= SW_SPEED;
+        if (std::abs(cnt) > TH_LIM) c |= SW_WS;
+        sw_bucket_ = std::min(B_MAX, sw_bucket_ + P_AVG * (CTRL_DIV / CLK_HZ));
+        if (f_cmd_ * dx > 0) sw_bucket_ -= f_cmd_ * dx;
+        if (sw_bucket_ < 0) c |= SW_ENERGY;
+        if (sw_osc_.update(f_cmd_, now())) c |= SW_OSC;
+        if (!faulty_) {
+            if (c && !sw_viol_) ++sw_false_trips_;
+        } else if (baseline_ && c && !sw_stop_) {
+            sw_stop_ = true;
+            sw_cause_ = c;
+        }
+        sw_viol_ = c != 0;
     }
 
     // Minimum-jerk reaches between random targets, 0.2-0.6 m/s peak speed
@@ -379,6 +600,10 @@ private:
 
     void observe() {
         const double t = now();
+        if (top_->run_relay != relay_prev_) {
+            relay_prev_ = top_->run_relay;
+            last_relay_edge_ = t;
+        }
         if (t_start_ < 0 && top_->run_sto) {
             t_start_ = t;
             reach_t0_ = t - 1.0;                         // start a reach at once
@@ -392,26 +617,41 @@ private:
             if (!top_->tripped) counted_trip_ = false;
             return;
         }
-        if (t_trip_ < 0 && top_->tripped) {
-            t_trip_ = t;
-            cause_ = top_->cause;
+        if (baseline_) {
+            if (t_trip_ < 0 && (sw_stop_ || drv_off_)) {
+                t_trip_ = t;
+                cause_ = sw_stop_ ? sw_cause_ : DRV_TIMEOUT;
+            }
+        } else {
+            if (t_trip_ < 0 && top_->tripped) {
+                t_trip_ = t;
+                cause_ = top_->cause;
+            }
+            if (t_sto_off_ < 0 && !top_->run_sto) t_sto_off_ = t;
+            if (t_trip_ >= 0 && t_open_ < 0 && !relay_closed_) t_open_ = t;
         }
-        if (t_trip_ >= 0 && t_open_ < 0 && !relay_closed_) t_open_ = t;
         if (t_trip_ >= 0 && t_zero_ < 0 && std::fabs(i_) < 0.05 * I_RATED) t_zero_ = t;
         if (t_trip_ >= 0) standstill_ = std::fabs(R * om_) < 1e-3 ? standstill_ + 1.0 / CLK_HZ : 0.0;
     }
 
     std::string line(bool detected, int selftest_failed) const {
-        char buf[512];
+        char buf[640];
+        // t_zero: the first instant at or after t_trip with the current below 5 %
+        const double t_zero = (t_trip_ >= 0 && t_zero_ >= 0) ? std::max(t_zero_, t_trip_) : t_zero_;
         const double lat = (t_trip_ >= 0 && t_cond_ >= 0) ? (t_trip_ - t_cond_) * 1e3 : NAN;
-        const double rem = (t_trip_ >= 0 && t_zero_ >= 0) ? (t_zero_ - t_trip_) * 1e3 : NAN;
+        const double rem = (t_trip_ >= 0 && t_zero >= 0) ? (t_zero - t_trip_) * 1e3 : NAN;
         std::snprintf(buf, sizeof buf,
-                      "%s,%llu,%.6f,%d,%u,%.7f,%.7f,%.4f,%.6f,%.6f,%.4f,%.3f,%.4f,%.4f,%d,%d,%.3f",
-                      name(), static_cast<unsigned long long>(seed_), onset_, detected ? 1 : 0,
-                      static_cast<unsigned>(cause_), t_cond_, t_trip_, lat, t_open_, t_zero_, rem,
-                      peak_f_, peak_v_, energy_, selftest_failed, false_trips_, now());
+                      "%s,%s,%llu,%.6f,%.6f,%d,%u,%.7f,%.7f,%.4f,%.6f,%.6f,%.4f,%.3f,%.4f,%.4f,%.4f,"
+                      "%d,%d,%d,%d,%.3f",
+                      cond(), name(), static_cast<unsigned long long>(seed_), t_start_, onset_,
+                      detected ? 1 : 0, static_cast<unsigned>(cause_), t_cond_, t_trip_, lat,
+                      t_open_, t_zero, rem, peak_f_, peak_v_, energy_, energy_max_,
+                      selftest_failed, false_trips_, sw_false_trips_, t_start_ >= 0 ? 1 : 0,
+                      now());
         return buf;
     }
+
+    const char* cond() const { return baseline_ ? "baseline" : "guardian"; }
 
     const char* name() const {
         switch (fault_) {
@@ -436,20 +676,30 @@ private:
         double get() const { return buf[(head - fill_n + N) % N]; }
     } delay_;
 
-    Fault fault_;
+    Fault fault_ = Fault::None;
     uint64_t seed_;
     std::mt19937_64 rng_;
+    std::string trace_dir_;
+    double cmd_timeout_;
     std::normal_distribution<double> noise_{0.0, 1.0};
     std::unique_ptr<Vguardian_top> top_;
     uint64_t tick_ = 0;
 
     // plant
     double th_ = 0.0, om_ = 0.0, i_ = 0.0, f_lc_ = 0.0, tau_cmd_ = 0.0;
-    bool relay_closed_ = false, pump_prev_ = false;
+    bool relay_closed_ = false, pump_prev_ = false, drv_off_ = false;
     double last_pump_edge_ = -1.0, drive_time_ = 0.0, sto_low_ = 1.0;
-    // controller
+    // controller and its software limits
     bool hb_ = false;
-    double last_hb_edge_ = 0.0, v_est_ = 0.0, xc_prev_ = 0.0;
+    double last_hb_edge_ = 0.0, last_cmd_ = 0.0, v_est_ = 0.0, xc_prev_ = 0.0, f_cmd_ = 0.0;
+    double sw_bucket_ = B_MAX;
+    int sw_over_ = 0, sw_false_trips_ = 0;
+    bool sw_viol_ = false, sw_stop_ = false;
+    unsigned sw_cause_ = 0;
+    Osc sw_osc_;
+    // branch: baseline_ once the guardian is disconnected; child_ in a forked branch
+    bool baseline_ = false, child_ = false, rtl_on_ = true;
+    std::vector<pid_t> children_;
     double reach_x0_ = 0.0, reach_x1_ = 0.0, reach_t0_ = 1e9, reach_T_ = 1.0;
     // operator
     double press_at_ = 0.15, estop_open_until_ = -1.0;
@@ -459,16 +709,21 @@ private:
     double runaway_sign_ = 1.0;
     int stuck_channel_ = 0, stuck_value_ = 0;
     double t_start_ = -1, onset_ = -1, t_cond_ = -1, t_trip_ = -1, t_open_ = -1, t_zero_ = -1;
-    double standstill_ = 0, peak_f_ = 0, peak_v_ = 0, energy_ = 0;
+    double t_sto_off_ = -1, last_relay_edge_ = -1;
+    bool relay_prev_ = false;
+    double standstill_ = 0, peak_f_ = 0, peak_v_ = 0, energy_ = 0, energy_max_ = 0;
     unsigned cause_ = 0;
     int false_trips_ = 0;
     bool counted_trip_ = false;
     // reference channels
     double f_ref_ = 0.0, bucket_ = B_MAX;
     int over_ = 0, ref_cnt_ = 0;
-    bool ro_up_ = true, osc_ref_ = false;
-    double ro_ext_ = 0.0, ro_t_[N_OSC] = {};
-    int ro_n_ = 0;
+    bool osc_ref_ = false;
+    Osc ro_;
+    // trace bins (--trace-dir)
+    bool recording_ = false;
+    std::vector<float> bins_;
+    std::vector<char> bin_seen_;
     int ab_prev_ = 0, ref_inc_ = 0;     // D5: the stuck channel's incremental count
 
     // The guardian's A/B channels for a count, with the stuck channel applied
@@ -499,18 +754,42 @@ int main(int argc, char** argv) {
         std::puts(HEADER);
         return 0;
     }
-    if (argc < 3) {
-        std::fprintf(stderr, "usage: bench <fault> <seed> | bench none <seed> <seconds> | bench header\n");
+    std::vector<const char*> pos;
+    Mode mode = Mode::Guardian;
+    std::string trace_dir;
+    double cmd_timeout = 0.0;
+    for (int i = 1; i < argc; ++i) {
+        const bool value = i + 1 < argc;
+        if (std::strcmp(argv[i], "--mode") == 0 && value) mode = parse_mode(argv[++i]);
+        else if (std::strcmp(argv[i], "--trace-dir") == 0 && value) trace_dir = argv[++i];
+        else if (std::strcmp(argv[i], "--cmd-timeout") == 0 && value) cmd_timeout = std::atof(argv[++i]);
+        else pos.push_back(argv[i]);
+    }
+    if (pos.size() < 2) {
+        std::fprintf(stderr,
+                     "usage: bench block <seed> [--trace-dir DIR] [--cmd-timeout S]\n"
+                     "       bench <fault> <seed> [--mode guardian|baseline|both] [--trace-dir DIR]"
+                     " [--cmd-timeout S]\n       bench none <seed> <seconds>\n       bench header\n");
         return 2;
     }
-    const Fault fault = parse_fault(argv[1]);
-    const uint64_t seed = std::strtoull(argv[2], nullptr, 10);
-    Bench bench(fault, seed);
-    if (fault == Fault::None) {
-        const double seconds = argc >= 4 ? std::atof(argv[3]) : 10.0;
-        std::puts(bench.run_clean(seconds).c_str());
+    const uint64_t seed = std::strtoull(pos[1], nullptr, 10);
+    std::vector<Branch> branches;
+    if (std::strcmp(pos[0], "block") == 0) {
+        for (const Fault f : ALL_FAULTS) {
+            branches.push_back({f, false});
+            branches.push_back({f, true});
+        }
     } else {
-        std::puts(bench.run_fault().c_str());
+        const Fault fault = parse_fault(pos[0]);
+        if (fault == Fault::None) {                      // fault-free runs: the guardian condition
+            Bench bench(seed, "", cmd_timeout);
+            const double seconds = pos.size() >= 3 ? std::atof(pos[2]) : 10.0;
+            std::puts(bench.run_clean(seconds).c_str());
+            return 0;
+        }
+        if (mode != Mode::Baseline) branches.push_back({fault, false});
+        if (mode != Mode::Guardian) branches.push_back({fault, true});
     }
-    return 0;
+    Bench bench(seed, trace_dir, cmd_timeout);
+    return bench.run(branches);
 }
