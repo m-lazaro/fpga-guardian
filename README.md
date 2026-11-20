@@ -19,10 +19,10 @@ embargo until preprint 0).
 | Bounded check and covers (short timers) | pass; every trip cause and a reset after a trip are reachable |
 | Top level: power-on reset, synchronisers, quadrature decoder, position tracker, ADC front end | written; the whole guardian proved, including pin-to-latch latency |
 | Load-cell self-test at every reset (deviation D2) | written; P4 and the new P13 proved |
-| SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8) |
+| SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8); counts only fast swings (D9) |
 | SPI masters for the ADC and the absolute encoder, UART logger | to do, once the parts are chosen |
-| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); dry run and a 32-block check done; ready to run (about 4 h) |
-| Synthesis for the Lattice part (iCE40 or ECP5) | to do |
+| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); first campaign run on 18 November 2026, one criterion failed (below); second campaign, with D9, started on 20 November 2026 |
+| Synthesis for the Lattice part (iCE40 or ECP5) | done for an iCE40 HX8K and an ECP5 25F (below) |
 
 ## Layout
 
@@ -39,6 +39,7 @@ tools/analyze.py         the campaign's analysis: pass criteria, comparison, fig
 sim/bench.cpp            closed-loop bench model around the RTL, with and without the guardian
 sim/campaign.py          the simulation campaign: blocks, seeds, session log, exclusions
 sim/master_seed.txt      the campaign's master seed, fixed before the run
+sim/master_seed_d9.txt   the second campaign's master seed (D9)
 results/, syn/build/     campaign and synthesis output (not in git)
 formal/guardian_core.sby SymbiYosys tasks for the core: prove, bmc, cover
 formal/guardian_top.sby  SymbiYosys tasks for the whole guardian: prove, cover
@@ -64,6 +65,7 @@ make formal     # all of the above
 make sim           # build the bench model
 make campaign-dry  # three blocks and two short fault-free runs, master seed 1
 make campaign      # the whole campaign; resumes if stopped; ARGS=--poweroff switches off at the end
+make campaign CAMPAIGN=results/campaign-d9 SEED_FILE=sim/master_seed_d9.txt   # the second one, with D9
 make analyze       # summary and figures in results/campaign
 make synth         # synthesis, place and route for an iCE40 HX8K and an ECP5 25F
 ```
@@ -79,8 +81,9 @@ broken copies of the core make `bmc` fail with a counterexample: force left
 out of the latch fails P5, STO kept high on a trip fails P1, a reset that
 skips the load-cell self-test and a self-test that always passes both fail
 P13, an oscillation left out of the latch or counted without its swing
-fails P14, and an oscillation detector not held at rest while tripped fails
-the assertion of D8.
+fails P14, an oscillation detector not held at rest while tripped fails
+the assertion of D8, and an extreme that does not fade, or that fades at
+every clock tick, fails the assertion of D9.
 
 Changes to the registered documents are logged in `doc/deviations.md`.
 
@@ -121,14 +124,35 @@ leave SF8 out of phase, so that it tripped one reversal late (D8). With SF8
 restarting at each arming, a check of 32 blocks (master seed 2) met every
 criterion; the fault-free time is left to the campaign.
 
-## Synthesis (16 November 2026)
+### First campaign (18 November 2026)
 
-`make synth`, with Yosys and nextpnr; both parts meet the 12 MHz clock.
+1,000 blocks and 16 fault-free runs in 3 h 34 min, with no exclusions
+(commit 584eb2b). Every fault was detected in 1,000 of 1,000 runs (the
+shorted load cell at the next reset, D3), and there was no false trip in
+64 min of fault-free motion. The latency criterion held for five of the six
+timed faults, at most 0.64 ms, and failed for the unstable loop: 3 of 1,000
+runs tripped 1.375, 2.25 and 7.25 ms after the reference criterion. A
+diagnostic copy of the bench traced it to SF8 counting the slow force
+changes of normal reaching, where the ADC noise moves or decides each
+count. D9 makes SF8 count only fast swings; a second campaign, with D9 and
+a new master seed, follows.
+
+Against the baseline, the guardian adds the frozen controller (none of
+1,000 stopped without it, with up to 38.8 N and 6.4 J), the faults of its
+own sensors, half the energy in the runaway and the sign error (medians of
+0.67 against 1.33 J and 0.76 against 1.53 J) and an earlier torque removal
+(1.04 against 1.70 ms). The controller's software limits stop the runaway,
+the sign error and the unstable loop as fast, or a few milliseconds sooner.
+
+## Synthesis (18 November 2026, with D9)
+
+`make synth`, with Yosys and nextpnr; both parts meet the 12 MHz clock. D9
+added 94 logic cells on the iCE40 (1,983 before) and no flip-flop.
 
 | Part | Logic | Flip-flops | Other | Pins | Fmax |
 |---|---|---|---|---|---|
-| iCE40 HX8K, CT256 | 1,983 of 7,680 logic cells (26 %) | 538 | | 69 | 46.6 MHz |
-| ECP5 25F, CABGA256 | 1,929 of 24,288 LUTs (8 %) | 538 | 3 of 28 multipliers | 69 | 53.9 MHz |
+| iCE40 HX8K, CT256 | 2,077 of 7,680 logic cells (27 %) | 538 | | 69 | 44.2 MHz |
+| ECP5 25F, CABGA256 | 2,047 of 24,288 LUTs (8 %) | 538 | 3 of 28 multipliers | 69 | 53.1 MHz |
 
 The pins are the parallel test buses of `guardian_top`; the SPI masters,
 still to write, will cut them. By logic cells the design would also fit an

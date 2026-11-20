@@ -67,6 +67,7 @@ constexpr int POS_TOL = 8;                        // SF6, counts
 constexpr double A_OSC = 10.0;                    // SF8 swing, N
 constexpr int N_OSC = 8;                          // SF8 reversals
 constexpr double T_OSC = 0.100;                   // SF8 window, s
+constexpr double L_OSC = 406.25;                  // SF8 fade, N/s (D9): the RTL's 13 LSB per sample
 
 // --- Scheduling, in 12 MHz ticks --------------------------------------------
 constexpr int PHYS_DIV = 12;                      // physics step: 1 us
@@ -168,12 +169,16 @@ const char* HEADER =
 int floor_count(double th) { return static_cast<int>(std::floor(th / DTH)); }
 
 // SF8's rule on a sampled force: a reversal is a swing of more than A_OSC
-// from the last extreme; true once N_OSC reversals fall within T_OSC
+// from the last extreme; true once N_OSC reversals fall within T_OSC. With
+// no reversal the extreme moves to the sample if the sample lies beyond it,
+// and otherwise fades towards it at L_OSC without passing it (D9)
 struct Osc {
     bool up = true;
-    double ext = 0.0, t[N_OSC] = {};
+    double ext = 0.0, t[N_OSC] = {}, last = -1.0;
     int n = 0;
     bool update(double f, double now) {
+        const double fade = last < 0 ? 0.0 : L_OSC * (now - last);
+        last = now;
         if (up ? (ext - f > A_OSC) : (f - ext > A_OSC)) {
             up = !up;
             ext = f;
@@ -182,7 +187,7 @@ struct Osc {
             if (n < N_OSC) ++n;
             return n >= N_OSC && t[0] - t[N_OSC - 1] < T_OSC;
         }
-        if (up ? f > ext : f < ext) ext = f;
+        ext = up ? std::max(f, ext - fade) : std::min(f, ext + fade);
         return false;
     }
 };

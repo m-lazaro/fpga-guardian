@@ -41,11 +41,15 @@ N_CAL = 8                      # samples summed per reading
 
 # SF8 force oscillation (deviation D4): OSC_COUNT reversals of the handle
 # force within OSC_WINDOW_S, each a swing of more than OSC_SWING_N from the
-# last extreme. Trips on oscillations above 40 Hz with swings over 10 N; a
-# normal reach reverses the force two or three times.
+# last extreme. Trips on oscillations above 40 Hz with swings over 10 N.
+# With no reversal the extreme fades towards the force at OSC_FADE_N_S
+# (deviation D9), so only a fast swing counts. Placeholder: in 4 min of
+# simulated reaching the largest faded swing was 4.5 N, against 33 to 40
+# reversals a minute without the fade.
 OSC_SWING_N = 10.0
 OSC_COUNT = 8
 OSC_WINDOW_S = 0.100
+OSC_FADE_N_S = 400.0
 
 # Front ends; placeholders until the parts are chosen with the phase 1 order
 ABS_BITS = 14                  # absolute encoder, single turn (2^14 = 16,384)
@@ -107,6 +111,8 @@ assert CAL_DF_N * (1 + CAL_BAND) < F_MAX_N / 2, "the shunt step must stay well b
 a_osc = round(OSC_SWING_N / F_LSB_N)
 t_osc = ticks(OSC_WINDOW_S)
 assert OSC_COUNT >= 2 and 0 < a_osc < 2 ** (FW - 1)
+l_osc = round(OSC_FADE_N_S / ADC_SPS / F_LSB_N)    # force LSBs per ADC sample
+assert 0 < l_osc < a_osc
 
 # Front ends
 t_abs_to = ABS_TIMEOUT_READINGS * math.ceil(CLK_HZ / ABS_HZ)
@@ -148,6 +154,7 @@ out = [
     ("G_A_OSC", a_osc, f"SF8: swing of more than {OSC_SWING_N} N"),
     ("G_N_OSC", OSC_COUNT, "SF8: reversals"),
     ("G_T_OSC", t_osc, f"SF8: within {OSC_WINDOW_S * 1e3} ms"),
+    ("G_L_OSC", l_osc, f"SF8: the extreme fades {l_osc} LSB per sample ({l_osc * F_LSB_N * ADC_SPS} N/s)"),
     ("G_ABS_BITS", ABS_BITS, "absolute encoder bits, single turn"),
     ("G_ABS_CENTRE", ABS_CENTRE, "absolute reading at the workspace centre"),
     ("G_POS_TOL", POS_TOL, "SF6: allowed |incremental - absolute|, counts"),

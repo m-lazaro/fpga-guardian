@@ -42,6 +42,7 @@ module guardian_core #(
     parameter integer A_OSC     = `G_A_OSC,     // SF8: swing, force LSBs
     parameter integer N_OSC     = `G_N_OSC,     // SF8: reversals (at least 2)
     parameter integer T_OSC     = `G_T_OSC,     // SF8: window, ticks
+    parameter integer L_OSC     = `G_L_OSC,     // SF8: fade of the extreme, force LSBs per sample (D9)
     parameter integer FW        = 16,           // force width
     parameter integer PW        = 16,           // position width
     parameter integer BW        = 25            // bucket width
@@ -204,20 +205,32 @@ module guardian_core #(
     // ------------------------------------------------------------------
     // SF8 Force oscillation (deviation D4): N_OSC reversals of the handle
     // force within T_OSC, each a swing of more than A_OSC from the last
-    // extreme. A normal reach reverses the force two or three times; a
-    // controller chattering at a high rate reverses it hundreds of times a
-    // second while force, speed and energy stay under their limits.
+    // extreme. A controller chattering at a high rate reverses the force
+    // hundreds of times a second while force, speed and energy stay under
+    // their limits.
     // While tripped the detector is held at rest, so it restarts at each
     // arming: the load-cell self-test's shunt step (D2), which only the
     // guardian sees, cannot leave it out of phase with the force (D8).
+    // With no reversal the extreme fades towards the force by L_OSC at each
+    // sample (D9), so only a fast swing counts. Without the fade the slow
+    // changes of normal reaching counted as reversals, each at the moment
+    // its swing crossed A_OSC, where the ADC noise moved it or decided it,
+    // and the guardian could meet an oscillation one reversal off.
     localparam integer WOS = $clog2(T_OSC + 1);
     localparam [WOS-1:0] T_OSC_W = T_OSC;
     reg                 osc_up;         // the force has been rising since the last reversal
-    reg signed [FW-1:0] osc_ext;        // its extreme since the last reversal
+    reg signed [FW-1:0] osc_ext;        // its extreme since the last reversal, fading (D9)
     // slice k: ticks since the (k+1)-th latest reversal, minus one; saturates at T_OSC
     reg [N_OSC*WOS-1:0] osc_ages;
     wire signed [FW:0] osc_fall = osc_ext - f_val;
     wire signed [FW:0] osc_rise = f_val - osc_ext;
+    // D9: the extreme moves to the sample if the sample lies beyond it, and
+    // otherwise fades by L_OSC towards it without passing it. Computed one
+    // bit wider; the result lies between the old extreme and the sample, so
+    // it fits in FW bits.
+    wire signed [FW:0]   osc_faded = osc_up ? osc_ext - L_OSC : osc_ext + L_OSC;
+    wire signed [FW-1:0] osc_next  = osc_up ? ((f_val > osc_faded) ? f_val : $signed(osc_faded[FW-1:0]))
+                                            : ((f_val < osc_faded) ? f_val : $signed(osc_faded[FW-1:0]));
     wire osc_rev = f_valid && !trip && (osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
     wire [WOS-1:0] osc_oldest = osc_ages[(N_OSC-1)*WOS +: WOS];
     wire [WOS-1:0] osc_second = osc_ages[(N_OSC-2)*WOS +: WOS];
@@ -234,8 +247,8 @@ module guardian_core #(
             if (f_valid) begin
                 if (osc_rev) begin
                     osc_up <= !osc_up; osc_ext <= f_val;
-                end else if (osc_up ? (f_val > osc_ext) : (f_val < osc_ext)) begin
-                    osc_ext <= f_val;
+                end else begin
+                    osc_ext <= osc_next;
                 end
             end
             osc_ages[0 +: WOS] <= osc_rev ? {WOS{1'b0}} : osc_inc(osc_ages[0 +: WOS]);
@@ -592,7 +605,7 @@ module guardian_core #(
     // P14 Force oscillation (deviation D4): the oscillation condition sets
     // the latch by the next cycle; it never holds before N_osc reversals
     // have happened; each reversal is a swing of more than A_osc against the
-    // current direction, from the extreme
+    // current direction, from the extreme as it has faded (D9)
     reg [7:0] m_nrev = 0;       // reversals since power-on, saturates at 255
     always @(posedge clk)
         if (!rst_n) m_nrev <= 0;
@@ -607,6 +620,16 @@ module guardian_core #(
     always @(posedge clk)
         if (live && $past(trip))
             assert(osc_up && osc_ext == 0 && osc_ages == {N_OSC{T_OSC_W}});
+    // D9: between samples the extreme holds; at a sample with no reversal it
+    // moves to the sample when the sample lies beyond it, and otherwise
+    // fades by L_osc towards the sample without passing it
+    wire signed [FW+1:0] m_ofdn = osc_ext - L_OSC;
+    wire signed [FW+1:0] m_ofup = osc_ext + L_OSC;
+    wire signed [FW+1:0] m_oext = !f_valid ? osc_ext
+                                : osc_up ? ((f_val > m_ofdn) ? f_val : m_ofdn)
+                                         : ((f_val < m_ofup) ? f_val : m_ofup);
+    always @(posedge clk)
+        if (live && !$past(trip) && !$past(osc_rev)) assert(osc_ext == $past(m_oext[FW-1:0]));
     // P11 for SF8: every age saturates, older reversals are never younger,
     // and a slot holds an age only once that many reversals have happened
     genvar gk;

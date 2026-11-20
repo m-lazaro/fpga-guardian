@@ -188,3 +188,52 @@ changed, why and what it affects. The log is reported with the results
 - **Affects:** specification, sections 5 (SF8) and 7 (P14). Nothing in the
   protocol.
 - Approved by the author on 17 November 2026.
+
+## D9 (18 November 2026): SF8 counts only fast swings
+
+- **Change:** with no reversal, SF8's last extreme fades towards the force
+  at 400 N/s without passing it (a placeholder; in the RTL, 13 force LSBs per
+  sample at 8 kSPS, 406.25 N/s). A swing of more than 10 N therefore counts
+  only if it comes within about 25 ms. The protocol's oscillation criterion
+  on the reference channels (D4) and the controller's software check in the
+  baseline (D7) use the same rule. A new assertion under P14 checks the fade.
+- **Why:** the simulation campaign of 18 November 2026 (commit 584eb2b,
+  master seed in `sim/master_seed.txt`) failed one criterion. In the
+  unstable loop, 3 of 1,000 runs tripped more than 1 ms after the reference
+  criterion held: 1.375, 2.25 and 7.25 ms. In 3 more the guardian tripped
+  first: at -0.62 and -1.12 ms, and in one run where the criterion never
+  held. A diagnostic copy of the bench that logs both detectors reproduced
+  all six. Without the fade, SF8 counted the slow force changes of normal
+  reaching as reversals, 33 to 40 a minute in fault-free runs, each at the
+  instant its swing passed 10 N. At that instant 0.05 N of ADC noise moves
+  the count by milliseconds, or decides whether it happens.
+  - In the three late runs the guardian counted a reversal of normal
+    reaching 4.5 to 32 ms before the reference did. When the oscillation
+    came, that reversal had just left the guardian's 100 ms window but was
+    still inside the reference's, so the guardian needed one reversal more.
+  - In the three early runs a swing of 10.03 or 10.04 N, counted by the
+    guardian only, left the two detectors facing opposite directions at the
+    onset, so the guardian counted one reversal more.
+- **The rate:** in 4 min of simulated fault-free reaching, the largest swing
+  from a fading extreme was 4.5 N at 400 N/s, with no reversal; at 200 N/s it
+  reached 10 N, with up to 2 reversals a minute. At 400 N/s the extreme fades
+  by about 5 N over a half period at 40 Hz, so the slowest oscillations SF8
+  is meant for need a larger swing to count. In the simulation the unstable
+  loop chatters at about 100 to 300 Hz, with swings of 20 to 50 N.
+- **Checked:** all formal jobs pass. Two broken copies fail the new
+  assertion in bmc: an extreme that does not fade, and one that fades at
+  every clock tick instead of at each sample. With D9 the six runs trip
+  0.250 ms after the reference criterion, as two unchanged runs still do.
+  On the iCE40 it takes 94 more logic cells (2,077) and no flip-flop; both
+  parts still meet the 12 MHz clock. A rerun of the unstable loop on the
+  histories of the first campaign was stopped after 38 blocks, to free the
+  computer for the second campaign. In those 38, with D9, every run was
+  detected, the latency was 0.250 ms in 37 and 0.375 ms in one (one ADC
+  sample, as in 4 of the same 38 before D9), and the stop moved by -2.9 to
+  +1.9 ms with the same peak force.
+- **Affects:** specification, sections 5 (SF8) and 7 (P14); test protocol,
+  section 3 (the oscillation criterion of D4); the baseline of D7. The
+  campaign of 18 November 2026 is reported as run, with the criterion it
+  failed. A second campaign with D9 uses a new master seed,
+  `sim/master_seed_d9.txt`, fixed before its run.
+- Approved by the author on 20 November 2026.

@@ -21,14 +21,16 @@ $(SIM_DIR)/bench: $(RTL) rtl/guardian_params.vh sim/bench.cpp
 	  -Irtl --top-module guardian_top -Mdir $(SIM_DIR) -o bench $(RTL) sim/bench.cpp
 
 # Simulation campaign (protocol v0, sections 4 and 5). The master seed is
-# fixed in sim/master_seed.txt before the run. The session keeps the
-# computer awake, runs at low priority and resumes if started again.
+# fixed in sim/master_seed.txt before the run (the second campaign, with
+# D9: sim/master_seed_d9.txt). The session keeps the computer awake, runs
+# at low priority and resumes if started again.
 # Extra options go in ARGS, e.g. make campaign ARGS=--poweroff
 CAMPAIGN ?= results/campaign
+SEED_FILE ?= sim/master_seed.txt
 campaign: sim
 	systemd-inhibit --what=idle:sleep --who=guardian --why="simulation campaign" \
 	  nice -n 10 python3 sim/campaign.py --out $(CAMPAIGN) \
-	  --master-seed $$(cat sim/master_seed.txt) $(ARGS)
+	  --master-seed $$(cat $(SEED_FILE)) $(ARGS)
 
 # A short dry run with another master seed, so that the campaign's own
 # seeds are not seen before the code is frozen
