@@ -237,3 +237,50 @@ changed, why and what it affects. The log is reported with the results
   failed. A second campaign with D9 uses a new master seed,
   `sim/master_seed_d9.txt`, fixed before its run.
 - Approved by the author on 20 November 2026.
+
+## D10 (21 November 2026): SF8 counts from a setpoint below the criterion
+
+- **Change:** the guardian counts a reversal from a swing of more than
+  9.5 N (2,432 force LSBs). The oscillation criterion on the reference
+  channels stays at 10 N. The 0.5 N between them is ten times the ADC noise
+  of the model (0.05 N rms). The controller's software check in the baseline
+  (D7) uses the same 9.5 N, so that it keeps the guardian's limits.
+- **Why:** the second campaign (20 November 2026, commit 690f4c7, master seed
+  in `sim/master_seed_d9.txt`) failed the same criterion as the first. In
+  the unstable loop, 3 of 1,000 runs tripped more than 1 ms after the
+  reference criterion held: 3.125, 3.25 and 3.375 ms. In one more the
+  guardian tripped and the criterion never held. D9 had done its job: none
+  of the four counted a reversal before the onset. The diagnostic copy of
+  the bench showed a new cause, at the start of the oscillation.
+  - In the three late runs a first swing of 10.02, 10.02 or 10.11 N was
+    counted by the reference and not by the guardian, because of the noise.
+    As SF8 alternates direction, the guardian then missed the next reversal
+    too, and reached the eighth two reversals late.
+  - In the fourth run the guardian counted two swings, of 10.02 and 10.10 N,
+    that the reference did not.
+- **Why a setpoint:** a threshold on a noisy reading, compared with the same
+  threshold on the exact force, will disagree with it close to the threshold.
+  Safety instrumentation handles this with a trip setpoint below the limit by
+  more than the measurement error. With it, a swing that meets the criterion
+  is counted by the guardian, and a swing between 9.5 and 10 N can only make
+  it trip earlier.
+- **Why it works now:** D8 tried the same 0.5 N and dropped it, because
+  swings between 9.5 and 10 N in normal reaching flipped the guardian's
+  direction. Since D9 slow changes no longer build a swing: the largest in
+  4 min of simulated reaching was 4.5 N.
+- **Checked:** all formal jobs pass with the new setpoint. The ten odd runs of
+  the first two campaigns and 14 ordinary runs of the second were rerun with
+  D10. All 24 were detected, with no false trip and a latency of at most
+  0.25 ms; in one the guardian stopped the oscillation before the reference
+  criterion held. The baseline stopped all 24. On the iCE40 the design takes
+  2,084 logic cells and no new flip-flop; both parts still meet the 12 MHz
+  clock.
+- **Limit:** the margin is set from the noise of the model. The bench noise
+  data (protocol, section 9) must confirm it before the hardware campaign.
+- **Affects:** specification, sections 5 (SF8) and 7 (P14, whose swing is now
+  the setpoint); the baseline of D7. The criterion in the protocol does not
+  change. The campaigns of 18 and 20 November 2026 are reported as run, with
+  the criterion they failed. A third campaign with D10 uses a new master
+  seed, `sim/master_seed_d10.txt`, fixed before its run.
+- Proposed on 21 November 2026. Approved by the author on 22 November 2026,
+  with the order to run the third campaign.

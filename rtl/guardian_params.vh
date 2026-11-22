@@ -22,7 +22,7 @@
 `define G_DCAL_MIN   4096       // self-test: step at least 16.0 N
 `define G_DCAL_MAX   6144       // self-test: step at most 24.0 N
 `define G_DCAL_TOL   256        // self-test: return within 1.0 N
-`define G_A_OSC      2560       // SF8: swing of more than 10.0 N
+`define G_A_OSC      2432       // SF8: counts swings of more than 9.5 N (criterion 10.0 N, D10)
 `define G_N_OSC      8          // SF8: reversals
 `define G_T_OSC      1200000    // SF8: within 100.0 ms
 `define G_L_OSC      13         // SF8: the extreme fades 13 LSB per sample (406.25 N/s)

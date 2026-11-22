@@ -64,7 +64,8 @@ constexpr double T_HB_MAX = 3e-3;                 // SF5, s
 constexpr double ADC_FS = 200.0;                  // N at ADC full scale
 constexpr int ABS_CENTRE = 8192;
 constexpr int POS_TOL = 8;                        // SF6, counts
-constexpr double A_OSC = 10.0;                    // SF8 swing, N
+constexpr double A_OSC = 10.0;                    // SF8 criterion: swing, N
+constexpr double SP_OSC = 9.5;                    // SF8 setpoint, N (D10): the RTL's 2432 LSB
 constexpr int N_OSC = 8;                          // SF8 reversals
 constexpr double T_OSC = 0.100;                   // SF8 window, s
 constexpr double L_OSC = 406.25;                  // SF8 fade, N/s (D9): the RTL's 13 LSB per sample
@@ -168,18 +169,22 @@ const char* HEADER =
 
 int floor_count(double th) { return static_cast<int>(std::floor(th / DTH)); }
 
-// SF8's rule on a sampled force: a reversal is a swing of more than A_OSC
+// SF8's rule on a sampled force: a reversal is a swing of more than `swing`
 // from the last extreme; true once N_OSC reversals fall within T_OSC. With
 // no reversal the extreme moves to the sample if the sample lies beyond it,
-// and otherwise fades towards it at L_OSC without passing it (D9)
+// and otherwise fades towards it at L_OSC without passing it (D9). The
+// reference channel uses the criterion, A_OSC; the controller's software
+// check mirrors the guardian's setpoint, SP_OSC (D10)
 struct Osc {
+    explicit Osc(double swing_n) : swing(swing_n) {}
+    double swing;
     bool up = true;
     double ext = 0.0, t[N_OSC] = {}, last = -1.0;
     int n = 0;
     bool update(double f, double now) {
         const double fade = last < 0 ? 0.0 : L_OSC * (now - last);
         last = now;
-        if (up ? (ext - f > A_OSC) : (f - ext > A_OSC)) {
+        if (up ? (ext - f > swing) : (f - ext > swing)) {
             up = !up;
             ext = f;
             for (int k = N_OSC - 1; k > 0; --k) t[k] = t[k - 1];
@@ -701,7 +706,7 @@ private:
     int sw_over_ = 0, sw_false_trips_ = 0;
     bool sw_viol_ = false, sw_stop_ = false;
     unsigned sw_cause_ = 0;
-    Osc sw_osc_;
+    Osc sw_osc_{SP_OSC};
     // branch: baseline_ once the guardian is disconnected; child_ in a forked branch
     bool baseline_ = false, child_ = false, rtl_on_ = true;
     std::vector<pid_t> children_;
@@ -724,7 +729,7 @@ private:
     double f_ref_ = 0.0, bucket_ = B_MAX;
     int over_ = 0, ref_cnt_ = 0;
     bool osc_ref_ = false;
-    Osc ro_;
+    Osc ro_{A_OSC};
     // trace bins (--trace-dir)
     bool recording_ = false;
     std::vector<float> bins_;

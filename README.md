@@ -19,9 +19,9 @@ embargo until preprint 0).
 | Bounded check and covers (short timers) | pass; every trip cause and a reset after a trip are reachable |
 | Top level: power-on reset, synchronisers, quadrature decoder, position tracker, ADC front end | written; the whole guardian proved, including pin-to-latch latency |
 | Load-cell self-test at every reset (deviation D2) | written; P4 and the new P13 proved |
-| SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8); counts only fast swings (D9) |
+| SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8); counts only fast swings (D9), from a 9.5 N setpoint (D10) |
 | SPI masters for the ADC and the absolute encoder, UART logger | to do, once the parts are chosen |
-| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); first campaign run on 18 November 2026, one criterion failed (below); second campaign, with D9, started on 20 November 2026 |
+| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); two campaigns run (18 and 20 November 2026), each failing one criterion (below); a third, with D10, started on 22 November 2026 |
 | Synthesis for the Lattice part (iCE40 or ECP5) | done for an iCE40 HX8K and an ECP5 25F (below) |
 
 ## Layout
@@ -40,6 +40,7 @@ sim/bench.cpp            closed-loop bench model around the RTL, with and withou
 sim/campaign.py          the simulation campaign: blocks, seeds, session log, exclusions
 sim/master_seed.txt      the campaign's master seed, fixed before the run
 sim/master_seed_d9.txt   the second campaign's master seed (D9)
+sim/master_seed_d10.txt  the third campaign's master seed (D10)
 results/, syn/build/     campaign and synthesis output (not in git)
 formal/guardian_core.sby SymbiYosys tasks for the core: prove, bmc, cover
 formal/guardian_top.sby  SymbiYosys tasks for the whole guardian: prove, cover
@@ -66,6 +67,7 @@ make sim           # build the bench model
 make campaign-dry  # three blocks and two short fault-free runs, master seed 1
 make campaign      # the whole campaign; resumes if stopped; ARGS=--poweroff switches off at the end
 make campaign CAMPAIGN=results/campaign-d9 SEED_FILE=sim/master_seed_d9.txt   # the second one, with D9
+make campaign CAMPAIGN=results/campaign-d10 SEED_FILE=sim/master_seed_d10.txt # the third one, with D10
 make analyze       # summary and figures in results/campaign
 make synth         # synthesis, place and route for an iCE40 HX8K and an ECP5 25F
 ```
@@ -144,15 +146,28 @@ own sensors, half the energy in the runaway and the sign error (medians of
 (1.04 against 1.70 ms). The controller's software limits stop the runaway,
 the sign error and the unstable loop as fast, or a few milliseconds sooner.
 
-## Synthesis (18 November 2026, with D9)
+### Second campaign (20 November 2026)
+
+1,000 blocks and 16 fault-free runs in 3 h 33 min, with no exclusions
+(commit 690f4c7, a new master seed). Every fault was again detected in 1,000
+of 1,000 runs, with no false trip in 64 min of fault-free motion, and five of
+the six timed faults stayed under 1 ms (at most 0.63 ms). The unstable loop
+failed the latency criterion again: 3 of 1,000 runs tripped 3.125, 3.25 and
+3.375 ms after the reference criterion. D9 had removed the reversals of
+normal reaching. The new cause is an oscillation whose first swing barely
+passes 10 N, which the noise can keep the guardian from counting. D10 puts
+the guardian's setpoint at 9.5 N, below the 10 N criterion; a third campaign,
+with D10 and a new master seed, follows.
+
+## Synthesis (22 November 2026, with D10)
 
 `make synth`, with Yosys and nextpnr; both parts meet the 12 MHz clock. D9
-added 94 logic cells on the iCE40 (1,983 before) and no flip-flop.
+and D10 added 101 logic cells on the iCE40 (1,983 before) and no flip-flop.
 
 | Part | Logic | Flip-flops | Other | Pins | Fmax |
 |---|---|---|---|---|---|
-| iCE40 HX8K, CT256 | 2,077 of 7,680 logic cells (27 %) | 538 | | 69 | 44.2 MHz |
-| ECP5 25F, CABGA256 | 2,047 of 24,288 LUTs (8 %) | 538 | 3 of 28 multipliers | 69 | 53.1 MHz |
+| iCE40 HX8K, CT256 | 2,084 of 7,680 logic cells (27 %) | 538 | | 69 | 46.3 MHz |
+| ECP5 25F, CABGA256 | 2,047 of 24,288 LUTs (8 %) | 538 | 3 of 28 multipliers | 69 | 54.1 MHz |
 
 The pins are the parallel test buses of `guardian_top`; the SPI masters,
 still to write, will cut them. By logic cells the design would also fit an

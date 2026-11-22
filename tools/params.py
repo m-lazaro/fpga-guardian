@@ -45,8 +45,12 @@ N_CAL = 8                      # samples summed per reading
 # With no reversal the extreme fades towards the force at OSC_FADE_N_S
 # (deviation D9), so only a fast swing counts. Placeholder: in 4 min of
 # simulated reaching the largest faded swing was 4.5 N, against 33 to 40
-# reversals a minute without the fade.
+# reversals a minute without the fade. The guardian counts from
+# OSC_SETPOINT_N, below the 10 N criterion by ten times the ADC noise
+# (0.05 N rms, deviation D10), so that it never counts fewer reversals than
+# the criterion does.
 OSC_SWING_N = 10.0
+OSC_SETPOINT_N = 9.5
 OSC_COUNT = 8
 OSC_WINDOW_S = 0.100
 OSC_FADE_N_S = 400.0
@@ -108,7 +112,8 @@ t_cal_set = ticks(CAL_SETTLE_S)
 assert CAL_DF_N * (1 + CAL_BAND) < F_MAX_N / 2, "the shunt step must stay well below F_max"
 
 # SF8
-a_osc = round(OSC_SWING_N / F_LSB_N)
+assert OSC_SETPOINT_N < OSC_SWING_N, "the setpoint must sit below the criterion"
+a_osc = round(OSC_SETPOINT_N / F_LSB_N)            # the guardian's setpoint (D10)
 t_osc = ticks(OSC_WINDOW_S)
 assert OSC_COUNT >= 2 and 0 < a_osc < 2 ** (FW - 1)
 l_osc = round(OSC_FADE_N_S / ADC_SPS / F_LSB_N)    # force LSBs per ADC sample
@@ -151,7 +156,7 @@ out = [
     ("G_DCAL_MIN", dcal_min, f"self-test: step at least {CAL_DF_N * (1 - CAL_BAND)} N"),
     ("G_DCAL_MAX", dcal_max, f"self-test: step at most {CAL_DF_N * (1 + CAL_BAND)} N"),
     ("G_DCAL_TOL", dcal_tol, f"self-test: return within {CAL_RET_N} N"),
-    ("G_A_OSC", a_osc, f"SF8: swing of more than {OSC_SWING_N} N"),
+    ("G_A_OSC", a_osc, f"SF8: counts swings of more than {OSC_SETPOINT_N} N (criterion {OSC_SWING_N} N, D10)"),
     ("G_N_OSC", OSC_COUNT, "SF8: reversals"),
     ("G_T_OSC", t_osc, f"SF8: within {OSC_WINDOW_S * 1e3} ms"),
     ("G_L_OSC", l_osc, f"SF8: the extreme fades {l_osc} LSB per sample ({l_osc * F_LSB_N * ADC_SPS} N/s)"),

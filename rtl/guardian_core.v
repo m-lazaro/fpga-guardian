@@ -39,7 +39,7 @@ module guardian_core #(
     parameter integer DCAL_MIN  = `G_DCAL_MIN,  // self-test: step band, force LSBs
     parameter integer DCAL_MAX  = `G_DCAL_MAX,
     parameter integer DCAL_TOL  = `G_DCAL_TOL,  // self-test: return tolerance, force LSBs
-    parameter integer A_OSC     = `G_A_OSC,     // SF8: swing, force LSBs
+    parameter integer A_OSC     = `G_A_OSC,     // SF8: swing setpoint, force LSBs (D10)
     parameter integer N_OSC     = `G_N_OSC,     // SF8: reversals (at least 2)
     parameter integer T_OSC     = `G_T_OSC,     // SF8: window, ticks
     parameter integer L_OSC     = `G_L_OSC,     // SF8: fade of the extreme, force LSBs per sample (D9)
@@ -216,6 +216,9 @@ module guardian_core #(
     // changes of normal reaching counted as reversals, each at the moment
     // its swing crossed A_OSC, where the ADC noise moved it or decided it,
     // and the guardian could meet an oscillation one reversal off.
+    // A_OSC is a setpoint of 9.5 N, below the 10 N criterion by ten times the
+    // ADC noise (D10): a swing that meets the criterion is always counted,
+    // and one between the two can only make the guardian trip earlier.
     localparam integer WOS = $clog2(T_OSC + 1);
     localparam [WOS-1:0] T_OSC_W = T_OSC;
     reg                 osc_up;         // the force has been rising since the last reversal
