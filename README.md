@@ -19,9 +19,9 @@ embargo until preprint 0).
 | Bounded check and covers (short timers) | pass; every trip cause and a reset after a trip are reachable |
 | Top level: power-on reset, synchronisers, quadrature decoder, position tracker, ADC front end | written; the whole guardian proved, including pin-to-latch latency |
 | Load-cell self-test at every reset (deviation D2) | written; P4 and the new P13 proved |
-| SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8); counts only fast swings (D9), from a 9.5 N setpoint (D10) |
+| SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8); counts only fast swings (D9), from a 9.5 N setpoint (D10); after 100 ms without a reversal, a swing either way counts (D11) |
 | SPI masters for the ADC and the absolute encoder, UART logger | to do, once the parts are chosen |
-| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); two campaigns run (18 and 20 November 2026), each failing one criterion (below); a third, with D10, started on 22 November 2026 |
+| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); three campaigns run (18, 20 and 22 November 2026), each failing one criterion (below); a fourth, with D11, started on 27 November 2026 |
 | Synthesis for the Lattice part (iCE40 or ECP5) | done for an iCE40 HX8K and an ECP5 25F (below) |
 
 ## Layout
@@ -41,6 +41,7 @@ sim/campaign.py          the simulation campaign: blocks, seeds, session log, ex
 sim/master_seed.txt      the campaign's master seed, fixed before the run
 sim/master_seed_d9.txt   the second campaign's master seed (D9)
 sim/master_seed_d10.txt  the third campaign's master seed (D10)
+sim/master_seed_d11.txt  the fourth campaign's master seed (D11)
 results/, syn/build/     campaign and synthesis output (not in git)
 formal/guardian_core.sby SymbiYosys tasks for the core: prove, bmc, cover
 formal/guardian_top.sby  SymbiYosys tasks for the whole guardian: prove, cover
@@ -68,6 +69,7 @@ make campaign-dry  # three blocks and two short fault-free runs, master seed 1
 make campaign      # the whole campaign; resumes if stopped; ARGS=--poweroff switches off at the end
 make campaign CAMPAIGN=results/campaign-d9 SEED_FILE=sim/master_seed_d9.txt   # the second one, with D9
 make campaign CAMPAIGN=results/campaign-d10 SEED_FILE=sim/master_seed_d10.txt # the third one, with D10
+make campaign CAMPAIGN=results/campaign-d11 SEED_FILE=sim/master_seed_d11.txt # the fourth one, with D11
 make analyze       # summary and figures in results/campaign
 make synth         # synthesis, place and route for an iCE40 HX8K and an ECP5 25F
 ```
@@ -84,8 +86,9 @@ out of the latch fails P5, STO kept high on a trip fails P1, a reset that
 skips the load-cell self-test and a self-test that always passes both fail
 P13, an oscillation left out of the latch or counted without its swing
 fails P14, an oscillation detector not held at rest while tripped fails
-the assertion of D8, and an extreme that does not fade, or that fades at
-every clock tick, fails the assertion of D9.
+the assertion of D8, an extreme that does not fade, or that fades at
+every clock tick, fails the assertion of D9, and seven broken versions of
+the rule of D11 fail its assertions.
 
 Changes to the registered documents are logged in `doc/deviations.md`.
 
@@ -159,15 +162,30 @@ passes 10 N, which the noise can keep the guardian from counting. D10 puts
 the guardian's setpoint at 9.5 N, below the 10 N criterion; a third campaign,
 with D10 and a new master seed, follows.
 
-## Synthesis (22 November 2026, with D10)
+### Third campaign (22 November 2026)
 
-`make synth`, with Yosys and nextpnr; both parts meet the 12 MHz clock. D9
-and D10 added 101 logic cells on the iCE40 (1,983 before) and no flip-flop.
+1,000 blocks and 16 fault-free runs in 3 h 38 min, with no exclusions
+(commit 552ea18, a new master seed). Every fault was again detected in 1,000
+of 1,000 runs, with no false trip in 64 min of fault-free motion, and five of
+the six timed faults stayed under 1 ms (at most 0.63 ms). The unstable loop
+failed the latency criterion again, in 1 of 1,000 runs, which tripped 1.875 ms
+after the reference criterion; in 14 more the guardian stopped first. SF8 kept
+the direction of its last reversal with no time limit. A swing of normal
+reaching between 9.5 and 10 N, 6.5 s before the fault, was counted by the
+guardian only, which then missed the oscillation's first swing. D11
+lets a swing either way count after 100 ms without a reversal. With D11, the
+25 odd runs of the three campaigns and 100 ordinary ones stay within 0.25 ms;
+a fourth campaign, with D11 and a new master seed, started on 27 November 2026.
+
+## Synthesis (22 November 2026, with D11)
+
+`make synth`, with Yosys and nextpnr; both parts meet the 12 MHz clock. D11
+added 192 logic cells and 16 flip-flops on the iCE40 (2,084 and 538 before).
 
 | Part | Logic | Flip-flops | Other | Pins | Fmax |
 |---|---|---|---|---|---|
-| iCE40 HX8K, CT256 | 2,084 of 7,680 logic cells (27 %) | 538 | | 69 | 46.3 MHz |
-| ECP5 25F, CABGA256 | 2,047 of 24,288 LUTs (8 %) | 538 | 3 of 28 multipliers | 69 | 54.1 MHz |
+| iCE40 HX8K, CT256 | 2,276 of 7,680 logic cells (29 %) | 554 | | 69 | 41.6 MHz |
+| ECP5 25F, CABGA256 | 2,282 of 24,288 LUTs (9 %) | 554 | 3 of 28 multipliers | 69 | 53.5 MHz |
 
 The pins are the parallel test buses of `guardian_top`; the SPI masters,
 still to write, will cut them. By logic cells the design would also fit an

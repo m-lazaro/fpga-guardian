@@ -219,14 +219,20 @@ module guardian_core #(
     // A_OSC is a setpoint of 9.5 N, below the 10 N criterion by ten times the
     // ADC noise (D10): a swing that meets the criterion is always counted,
     // and one between the two can only make the guardian trip earlier.
+    // A reversal long past says nothing about the next swing, so after T_OSC
+    // with no reversal a swing the other way also counts (D11). It leaves the
+    // direction and its extreme as they were, so D11 only adds reversals, at
+    // most one per T_OSC, and cannot delay a trip.
     localparam integer WOS = $clog2(T_OSC + 1);
     localparam [WOS-1:0] T_OSC_W = T_OSC;
     reg                 osc_up;         // the force has been rising since the last reversal
     reg signed [FW-1:0] osc_ext;        // its extreme since the last reversal, fading (D9)
+    reg signed [FW-1:0] osc_opp;        // the extreme the other way, fading alike (D11)
     // slice k: ticks since the (k+1)-th latest reversal, minus one; saturates at T_OSC
     reg [N_OSC*WOS-1:0] osc_ages;
     wire signed [FW:0] osc_fall = osc_ext - f_val;
     wire signed [FW:0] osc_rise = f_val - osc_ext;
+    wire signed [FW:0] osc_back = osc_up ? f_val - osc_opp : osc_opp - f_val;   // swing the other way
     // D9: the extreme moves to the sample if the sample lies beyond it, and
     // otherwise fades by L_OSC towards it without passing it. Computed one
     // bit wider; the result lies between the old extreme and the sample, so
@@ -234,7 +240,13 @@ module guardian_core #(
     wire signed [FW:0]   osc_faded = osc_up ? osc_ext - L_OSC : osc_ext + L_OSC;
     wire signed [FW-1:0] osc_next  = osc_up ? ((f_val > osc_faded) ? f_val : $signed(osc_faded[FW-1:0]))
                                             : ((f_val < osc_faded) ? f_val : $signed(osc_faded[FW-1:0]));
-    wire osc_rev = f_valid && !trip && (osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
+    wire signed [FW:0]   osc_ofade = osc_up ? osc_opp + L_OSC : osc_opp - L_OSC;
+    wire signed [FW-1:0] osc_onext = osc_up ? ((f_val < osc_ofade) ? f_val : $signed(osc_ofade[FW-1:0]))
+                                            : ((f_val > osc_ofade) ? f_val : $signed(osc_ofade[FW-1:0]));
+    wire osc_main  = osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC);  // a swing against the direction
+    wire osc_quiet = osc_ages[0 +: WOS] == T_OSC_W;                     // D11: no reversal for T_OSC
+    wire osc_free  = osc_quiet && (osc_back > A_OSC);                   // D11: a swing the other way
+    wire osc_rev   = f_valid && !trip && (osc_main || osc_free);
     wire [WOS-1:0] osc_oldest = osc_ages[(N_OSC-1)*WOS +: WOS];
     wire [WOS-1:0] osc_second = osc_ages[(N_OSC-2)*WOS +: WOS];
 
@@ -245,13 +257,14 @@ module guardian_core #(
     integer k;
     always @(posedge clk)
         if (!rst_n || trip) begin
-            osc_up <= 1'b1; osc_ext <= 0; osc_ages <= {N_OSC{T_OSC_W}};
+            osc_up <= 1'b1; osc_ext <= 0; osc_opp <= 0; osc_ages <= {N_OSC{T_OSC_W}};
         end else begin
             if (f_valid) begin
-                if (osc_rev) begin
-                    osc_up <= !osc_up; osc_ext <= f_val;
+                if (osc_main) begin
+                    osc_up <= !osc_up; osc_ext <= f_val; osc_opp <= f_val;
                 end else begin
                     osc_ext <= osc_next;
+                    osc_opp <= osc_free ? f_val : osc_onext;
                 end
             end
             osc_ages[0 +: WOS] <= osc_rev ? {WOS{1'b0}} : osc_inc(osc_ages[0 +: WOS]);
@@ -391,7 +404,7 @@ module guardian_core #(
         trip = 1'b1; pump_en = 1'b0; run_sto = 1'b0; pump = 1'b0; cause_r = 0;
         cal_en = 1'b0; st = ST_IDLE; cs_t = 0; n_s = 0; acc = 0; s_base = 0; s_on = 0;
         cal_pass = 1'b0; cal_fail = 1'b0;
-        osc_up = 1'b1; osc_ext = 0; osc_ages = {N_OSC{T_OSC_W}};
+        osc_up = 1'b1; osc_ext = 0; osc_opp = 0; osc_ages = {N_OSC{T_OSC_W}};
         settle_t = 0; ph_t = 0; over_cnt = 0; rail_cnt = 0; iv = T_MIN;
         have_last = 1'b0; last_dir = 1'b0; fast_run = 0; f_last = 0;
         bucket = B_HI[BW-1:0]; hb_q = 1'b0; hb_t = T_HB_MIN; hb_ok_t = 0;
@@ -608,7 +621,8 @@ module guardian_core #(
     // P14 Force oscillation (deviation D4): the oscillation condition sets
     // the latch by the next cycle; it never holds before N_osc reversals
     // have happened; each reversal is a swing of more than A_osc against the
-    // current direction, from the extreme as it has faded (D9)
+    // current direction, from the extreme as it has faded (D9), or the other
+    // way after T_osc with no reversal (D11)
     reg [7:0] m_nrev = 0;       // reversals since power-on, saturates at 255
     always @(posedge clk)
         if (!rst_n) m_nrev <= 0;
@@ -617,12 +631,11 @@ module guardian_core #(
         if (live && $past(c_osc)) assert(trip);
     always @(*) begin
         if (c_osc) assert(m_nrev + osc_rev >= N_OSC);
-        if (osc_rev) assert(osc_up ? (osc_fall > A_OSC) : (osc_rise > A_OSC));
     end
     // D8: a cycle after being tripped, the detector is at rest
     always @(posedge clk)
         if (live && $past(trip))
-            assert(osc_up && osc_ext == 0 && osc_ages == {N_OSC{T_OSC_W}});
+            assert(osc_up && osc_ext == 0 && osc_opp == 0 && osc_ages == {N_OSC{T_OSC_W}});
     // D9: between samples the extreme holds; at a sample with no reversal it
     // moves to the sample when the sample lies beyond it, and otherwise
     // fades by L_osc towards the sample without passing it
@@ -632,7 +645,51 @@ module guardian_core #(
                                 : osc_up ? ((f_val > m_ofdn) ? f_val : m_ofdn)
                                          : ((f_val < m_ofup) ? f_val : m_ofup);
     always @(posedge clk)
-        if (live && !$past(trip) && !$past(osc_rev)) assert(osc_ext == $past(m_oext[FW-1:0]));
+        if (live && !$past(trip) && !$past(f_valid && osc_main)) assert(osc_ext == $past(m_oext[FW-1:0]));
+    // D11: a shadow of the rule before D11. The direction and its extreme
+    // follow it whatever is counted the other way, so each of its reversals
+    // still counts: D11 can only add reversals and bring a trip forward. A
+    // swing the other way counts only after T_osc with no reversal, and then
+    // always; the other extreme restarts at each reversal and otherwise fades.
+    reg                  m_xup = 1'b1;
+    reg signed [FW-1:0]  m_xext = 0;
+    wire signed [FW:0]   m_xfall = m_xext - f_val;
+    wire signed [FW:0]   m_xrise = f_val - m_xext;
+    wire                 m_xrev  = f_valid && !trip && (m_xup ? (m_xfall > A_OSC) : (m_xrise > A_OSC));
+    wire signed [FW+1:0] m_xfade = m_xup ? m_xext - L_OSC : m_xext + L_OSC;
+    wire signed [FW:0]   m_back  = osc_up ? f_val - osc_opp : osc_opp - f_val;
+    always @(posedge clk)
+        if (!rst_n || trip) begin
+            m_xup <= 1'b1; m_xext <= 0;
+        end else if (f_valid) begin
+            if (m_xrev)     begin m_xup <= !m_xup; m_xext <= f_val; end
+            else if (m_xup) m_xext <= (f_val > m_xfade) ? f_val : m_xfade[FW-1:0];
+            else            m_xext <= (f_val < m_xfade) ? f_val : m_xfade[FW-1:0];
+        end
+    reg [WOS-1:0] m_quiet = T_OSC_W;            // ticks since the last reversal, minus one
+    always @(posedge clk)
+        if (!rst_n || trip)        m_quiet <= T_OSC_W;
+        else if (osc_rev)          m_quiet <= 0;
+        else if (m_quiet < T_OSC_W) m_quiet <= m_quiet + 1'b1;
+    always @(*) begin
+        assert(osc_up == m_xup);
+        assert(osc_ext == m_xext);
+        assert(m_quiet == osc_ages[0 +: WOS]);
+        if (m_xrev) assert(osc_rev);
+        if (f_valid && !trip) begin
+            if (m_quiet == T_OSC_W && m_back > A_OSC)              assert(osc_rev);
+            if (!m_xrev && (m_quiet < T_OSC_W || m_back <= A_OSC)) assert(!osc_rev);
+        end else assert(!osc_rev);
+    end
+    wire signed [FW+1:0] m_opfd = osc_up ? osc_opp + L_OSC : osc_opp - L_OSC;
+    wire signed [FW+1:0] m_opn  = !f_valid ? osc_opp
+                                : osc_up ? ((f_val < m_opfd) ? f_val : m_opfd)
+                                         : ((f_val > m_opfd) ? f_val : m_opfd);
+    always @(posedge clk)
+        if (live && !$past(trip)) begin
+            if ($past(osc_rev)) assert(osc_opp == $past(f_val));
+            else                assert(osc_opp == $past(m_opn[FW-1:0]));
+        end
     // P11 for SF8: every age saturates, older reversals are never younger,
     // and a slot holds an age only once that many reversals have happened
     genvar gk;

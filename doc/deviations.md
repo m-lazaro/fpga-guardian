@@ -284,3 +284,72 @@ changed, why and what it affects. The log is reported with the results
   seed, `sim/master_seed_d10.txt`, fixed before its run.
 - Proposed on 21 November 2026. Approved by the author on 22 November 2026,
   with the order to run the third campaign.
+
+## D11 (22 November 2026): SF8 counts the first swing either way
+
+- **Change:** after more than 100 ms (T_osc) with no reversal, a swing of more
+  than the setpoint the other way also counts as a reversal. It leaves the
+  direction and its extreme as they were. For this the detector keeps a second
+  extreme, which restarts at each reversal and otherwise fades like the first.
+  The oscillation criterion on the reference channels (D4) and the
+  controller's software check in the baseline (D7) use the same rule, each
+  with its own swing (10 N and 9.5 N).
+- **Why:** the third campaign (22 November 2026, commit 552ea18, master seed
+  in `sim/master_seed_d10.txt`) failed the same criterion as the first two.
+  In the unstable loop, 1 of 1,000 runs tripped 1.875 ms after the reference
+  criterion held. In 14 more the guardian tripped first: 13 before the
+  criterion ever held and one 0.125 ms before it. A diagnostic copy of the
+  bench, logging both detectors from the start of the motion, reproduced
+  115 runs exactly: the 15 odd ones and every tenth block.
+  - In the late run (block 497) a normal reach moved the force by between 9.5
+    and 10 N, 6.49 s before the fault. Only the guardian counted it, so the
+    two detectors reached the fault expecting opposite directions. The
+    reference counted the oscillation's first swing. The guardian, expecting
+    the other direction, did not, and reached the eighth reversal one late.
+  - All 100 ordinary runs reached the fault with both detectors expecting
+    the same direction. The late run and one early run (block 441) did not.
+- **The root:** D8, D9 and D10 each removed one way for the detectors to fall
+  out of step. All of them come from the same place: SF8 kept the direction of
+  its last reversal with no time limit, so an event seconds old could decide
+  whether the first swing of an oscillation counted. D10 also relied on normal
+  reaching not reaching 9.5 N, from 4 min of simulated motion. In the 11.7 min
+  before the faults of these 115 runs, the guardian counted 5 reversals and
+  the reference 3.
+- **Why the reference follows the same rule:** otherwise the guardian would
+  count the first swing of every oscillation and the reference only when it
+  came the way it expected. The guardian would often stop before the criterion
+  held, and the latency would measure nothing. With the same rule the criterion
+  holds at the same time or earlier, so the requirement on the guardian does
+  not loosen. In the 101 runs where it held both with D10 and with D11, it held
+  earlier in 51 and at the same time in 50.
+- **What it cannot do:** D11 only adds reversals, so it cannot delay a trip.
+  Each reversal of the earlier rule still counts. A swing the other way needs
+  100 ms without a reversal, so at most the first of the eight in a window can
+  be one.
+- **Checked:** all formal jobs pass. New assertions under P14 include a shadow
+  of the earlier rule, which proves for every input that the direction and its
+  extreme follow it and that each of its reversals still counts. Seven broken
+  copies fail in bmc, with the window shortened to 6 ticks: a detector that
+  never forgets, one that always counts the other way, a swing the other way
+  that turns the direction or moves the extreme, a second extreme that does
+  not fade or does not restart, and one with the wrong sign.
+  - 125 runs of the unstable loop in both conditions: the 25 odd runs of the
+    three campaigns and 100 ordinary ones of the third. All were detected,
+    with no false trip and a latency of at most 0.25 ms. In 15 the guardian
+    stopped before the criterion held, or the criterion never held.
+  - Against D10, in the 115 runs of the third campaign, the guardian tripped
+    at the same time in 57 and earlier in 58, never later. In 17 full blocks
+    the other six faults gave the same results in both conditions.
+  - On the iCE40 the design takes 2,276 logic cells (192 more) and 554
+    flip-flops (16 more). Both parts still meet the 12 MHz clock.
+- **Limit:** a swing between the setpoint and the criterion in the 100 ms
+  before an oscillation can still leave the guardian one reversal behind, if
+  the eight reversals then span almost the whole window. None of the 125 runs
+  shows it.
+- **Affects:** specification, sections 5 (SF8) and 7 (P14); test protocol,
+  section 3 (the oscillation criterion of D4); the baseline of D7. The
+  campaigns of 18, 20 and 22 November 2026 are reported as run, with the
+  criterion they failed. A fourth campaign with D11 uses a new master seed,
+  `sim/master_seed_d11.txt`, fixed before its run.
+- Proposed on 22 November 2026. Approved by the author on 27 November 2026,
+  with the order to run the fourth campaign.

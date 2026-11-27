@@ -172,27 +172,38 @@ int floor_count(double th) { return static_cast<int>(std::floor(th / DTH)); }
 // SF8's rule on a sampled force: a reversal is a swing of more than `swing`
 // from the last extreme; true once N_OSC reversals fall within T_OSC. With
 // no reversal the extreme moves to the sample if the sample lies beyond it,
-// and otherwise fades towards it at L_OSC without passing it (D9). The
-// reference channel uses the criterion, A_OSC; the controller's software
-// check mirrors the guardian's setpoint, SP_OSC (D10)
+// and otherwise fades towards it at L_OSC without passing it (D9). After
+// more than T_OSC with no reversal, a swing the other way also counts; it
+// leaves the direction and its extreme as they were (D11). The reference
+// channel uses the criterion, A_OSC; the controller's software check mirrors
+// the guardian's setpoint, SP_OSC (D10)
 struct Osc {
     explicit Osc(double swing_n) : swing(swing_n) {}
     double swing;
     bool up = true;
-    double ext = 0.0, t[N_OSC] = {}, last = -1.0;
+    double ext = 0.0, opp = 0.0, t[N_OSC] = {}, last = -1.0;
     int n = 0;
+    bool count(double now) {
+        for (int k = N_OSC - 1; k > 0; --k) t[k] = t[k - 1];
+        t[0] = now;
+        if (n < N_OSC) ++n;
+        return n >= N_OSC && t[0] - t[N_OSC - 1] < T_OSC;
+    }
     bool update(double f, double now) {
         const double fade = last < 0 ? 0.0 : L_OSC * (now - last);
+        const bool quiet = n == 0 || now - t[0] > T_OSC + 1e-6;
         last = now;
         if (up ? (ext - f > swing) : (f - ext > swing)) {
             up = !up;
-            ext = f;
-            for (int k = N_OSC - 1; k > 0; --k) t[k] = t[k - 1];
-            t[0] = now;
-            if (n < N_OSC) ++n;
-            return n >= N_OSC && t[0] - t[N_OSC - 1] < T_OSC;
+            ext = opp = f;
+            return count(now);
         }
         ext = up ? std::max(f, ext - fade) : std::min(f, ext + fade);
+        if (quiet && (up ? (f - opp > swing) : (opp - f > swing))) {
+            opp = f;
+            return count(now);
+        }
+        opp = up ? std::min(f, opp + fade) : std::max(f, opp - fade);
         return false;
     }
 };

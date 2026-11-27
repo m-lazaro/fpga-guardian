@@ -22,7 +22,8 @@ $(SIM_DIR)/bench: $(RTL) rtl/guardian_params.vh sim/bench.cpp
 
 # Simulation campaign (protocol v0, sections 4 and 5). The master seed is
 # fixed in sim/master_seed.txt before the run (the second campaign, with
-# D9: sim/master_seed_d9.txt; the third, with D10: sim/master_seed_d10.txt).
+# D9: sim/master_seed_d9.txt; the third, with D10: sim/master_seed_d10.txt;
+# the fourth, with D11: sim/master_seed_d11.txt).
 # The session keeps the computer awake, runs at low priority and resumes if
 # started again.
 # Extra options go in ARGS, e.g. make campaign ARGS=--poweroff
