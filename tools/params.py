@@ -45,10 +45,13 @@ N_CAL = 8                      # samples summed per reading
 # With no reversal the extreme fades towards the force at OSC_FADE_N_S
 # (deviation D9), so only a fast swing counts. Placeholder: in 4 min of
 # simulated reaching the largest faded swing was 4.5 N, against 33 to 40
-# reversals a minute without the fade. The guardian counts from
-# OSC_SETPOINT_N, below the 10 N criterion by ten times the ADC noise
-# (0.05 N rms, deviation D10), so that it never counts fewer reversals than
-# the criterion does.
+# reversals a minute without the fade; longer runs show rare larger swings
+# (D11). The guardian counts from OSC_SETPOINT_N, below the 10 N criterion by
+# ten times the ADC noise (0.05 N rms, deviation D10), so that the noise
+# cannot hide a swing that meets the criterion. A swing between the two
+# counts on the guardian's side only; after OSC_WINDOW_S with no reversal a
+# swing either way counts (D11), so an old one cannot leave the guardian a
+# reversal behind.
 OSC_SWING_N = 10.0
 OSC_SETPOINT_N = 9.5
 OSC_COUNT = 8

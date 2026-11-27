@@ -1,5 +1,6 @@
 // Guardian safety core: safety functions SF1 to SF7 of the FPGA Guardian
-// specification v0 (frozen and registered on OSF on 13 November 2026).
+// specification v0 (frozen and registered on OSF on 13 November 2026), and
+// SF8, force oscillation (deviation D4).
 //
 // One clock domain. Every input is synchronous to clk: the top level passes
 // the asynchronous ones through two-flop synchronisers (assumption A1).
@@ -13,7 +14,8 @@
 //           the bucket refills by exactly one unit per tick
 //
 // Every counter and accumulator saturates (P11). The properties P1 to P12 of
-// section 7 are at the end of this file, under `ifdef FORMAL.
+// section 7, P13 and P14 (deviations D2 and D4) and the assertions of D8, D9
+// and D11 are at the end of this file, under `ifdef FORMAL.
 `default_nettype none
 `include "guardian_params.vh"
 
@@ -217,12 +219,14 @@ module guardian_core #(
     // its swing crossed A_OSC, where the ADC noise moved it or decided it,
     // and the guardian could meet an oscillation one reversal off.
     // A_OSC is a setpoint of 9.5 N, below the 10 N criterion by ten times the
-    // ADC noise (D10): a swing that meets the criterion is always counted,
-    // and one between the two can only make the guardian trip earlier.
-    // A reversal long past says nothing about the next swing, so after T_OSC
-    // with no reversal a swing the other way also counts (D11). It leaves the
-    // direction and its extreme as they were, so D11 only adds reversals, at
-    // most one per T_OSC, and cannot delay a trip.
+    // ADC noise (D10), so that the noise cannot hide a swing that meets the
+    // criterion. A swing between the two counts here and not on the
+    // reference, and in the third campaign one such swing in normal reaching
+    // left the two facing opposite directions. A reversal long past says
+    // nothing about the next swing, so after T_OSC with no reversal a swing
+    // the other way also counts (D11). It leaves the direction and its
+    // extreme as they were, so D11 only adds reversals, at most one per
+    // T_OSC, and cannot delay a trip.
     localparam integer WOS = $clog2(T_OSC + 1);
     localparam [WOS-1:0] T_OSC_W = T_OSC;
     reg                 osc_up;         // the force has been rising since the last reversal
@@ -413,7 +417,8 @@ module guardian_core #(
 
 `ifdef FORMAL
     // ==================================================================
-    // Formal properties P1 to P12 (specification, section 7), proved by
+    // Formal properties P1 to P12 (specification, section 7), P13 and P14
+    // (deviations D2 and D4), proved by
     // k-induction with SymbiYosys. Each m_* register is a reference
     // monitor written from the specification's words; the m_* == ...
     // assertions tie it to the design so that the induction closes.

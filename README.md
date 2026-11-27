@@ -14,14 +14,14 @@ embargo until preprint 0).
 
 | Part | State |
 |---|---|
-| Safety core, SF1 to SF7 (`rtl/guardian_core.v`) | written |
-| Properties P1 to P12 | proved by k-induction with the production parameters |
+| Safety core, SF1 to SF7 and SF8 (`rtl/guardian_core.v`) | written |
+| Properties P1 to P12, with P13 and P14 (D2, D4) | proved by k-induction with the production parameters; each of sixteen broken copies is caught (`make mutants`) |
 | Bounded check and covers (short timers) | pass; every trip cause and a reset after a trip are reachable |
 | Top level: power-on reset, synchronisers, quadrature decoder, position tracker, ADC front end | written; the whole guardian proved, including pin-to-latch latency |
 | Load-cell self-test at every reset (deviation D2) | written; P4 and the new P13 proved |
 | SF8 force oscillation (deviation D4) | written; P14 proved; restarts at each arming (D8); counts only fast swings (D9), from a 9.5 N setpoint (D10); after 100 ms without a reversal, a swing either way counts (D11) |
 | SPI masters for the ADC and the absolute encoder, UART logger | to do, once the parts are chosen |
-| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); three campaigns run (18, 20 and 22 November 2026), each failing one criterion (below); a fourth, with D11, started on 27 November 2026 |
+| Closed-loop simulation (Verilator) for preprint 0 | bench model with and without the guardian (`sim/bench.cpp`); campaign runner and analysis (`make campaign`, `make analyze`); four campaigns run (18, 20, 22 and 27 November 2026): the first three each failed one criterion, and the fourth, with D11, met every criterion (below) |
 | Synthesis for the Lattice part (iCE40 or ECP5) | done for an iCE40 HX8K and an ECP5 25F (below) |
 
 ## Layout
@@ -45,6 +45,7 @@ sim/master_seed_d11.txt  the fourth campaign's master seed (D11)
 results/, syn/build/     campaign and synthesis output (not in git)
 formal/guardian_core.sby SymbiYosys tasks for the core: prove, bmc, cover
 formal/guardian_top.sby  SymbiYosys tasks for the whole guardian: prove, cover
+formal/mutants.py        sixteen broken copies of the core; bmc must fail on each
 doc/registered/          the three registered documents (PDF)
 ```
 
@@ -53,7 +54,9 @@ doc/registered/          the three registered documents (PDF)
 The open toolchain (OSS CAD Suite: Yosys, SymbiYosys, Verilator, nextpnr and
 the solvers) lives at `/media/marcos/JUEGOS/herramientas/oss-cad-suite`. The
 Makefile puts it on the PATH for its own commands only; set `OSS_CAD` if it
-moves.
+moves. Every result here comes from its build of 15 November 2026
+(20261115): Yosys 0.71+34, Verilator 5.055 (devel, rev v5.054-279),
+nextpnr 0.11.1-92, Yices 2.7.0 and the SymbiYosys of the same build.
 
 ```
 make params   # regenerate rtl/guardian_params.vh after changing a limit
@@ -64,6 +67,7 @@ make cover      # core: reachability, short timers
 make prove-top  # whole guardian: k-induction, production parameters
 make cover-top  # whole guardian: reachability through the pins
 make formal     # all of the above
+make mutants    # sixteen broken copies of the core: bmc must fail on each
 make sim           # build the bench model
 make campaign-dry  # three blocks and two short fault-free runs, master seed 1
 make campaign      # the whole campaign; resumes if stopped; ARGS=--poweroff switches off at the end
@@ -81,14 +85,16 @@ core under `ifdef FORMAL`, as immediate assertions. Each safety function has
 a reference monitor (`m_*`) written from the specification's words; the
 assertions tie each monitor to the design so that the induction closes in a
 few steps, and every timer and accumulator is bounded (P11). Deliberately
-broken copies of the core make `bmc` fail with a counterexample: force left
-out of the latch fails P5, STO kept high on a trip fails P1, a reset that
-skips the load-cell self-test and a self-test that always passes both fail
-P13, an oscillation left out of the latch or counted without its swing
-fails P14, an oscillation detector not held at rest while tripped fails
-the assertion of D8, an extreme that does not fade, or that fades at
-every clock tick, fails the assertion of D9, and seven broken versions of
-the rule of D11 fail its assertions.
+broken copies of the core make `bmc` fail with a counterexample.
+`make mutants` builds sixteen of them and reports the assertion that
+catches each: force left out of the latch (P5), STO kept high on a trip
+(P1), a reset that skips the load-cell self-test and a self-test that
+always passes (P13), an oscillation left out of the latch (P14), and eleven
+broken versions of SF8's detector, caught by its assertions (D8, D9 and
+D11): an oscillation counted without its swing, a detector not held at rest
+while tripped, an extreme that does not fade or that fades at every clock
+tick, and seven versions of the rule of D11. The check uses the short
+timers of `bmc`, with an SF8 window of 6 ticks.
 
 Changes to the registered documents are logged in `doc/deviations.md`.
 
@@ -177,6 +183,20 @@ lets a swing either way count after 100 ms without a reversal. With D11, the
 25 odd runs of the three campaigns and 100 ordinary ones stay within 0.25 ms;
 a fourth campaign, with D11 and a new master seed, started on 27 November 2026.
 
+### Fourth campaign (27 November 2026)
+
+1,000 blocks and 16 fault-free runs in 3 h 35 min, with no exclusions
+(commit 1f59b89, a new master seed). For the first time every criterion
+held. Every fault was detected in 1,000 of 1,000 runs, the latency stayed
+under 1 ms in all six timed faults (at most 0.25 ms in the unstable loop and
+0.63 ms in the others), and there was no false trip in 64 min of fault-free
+motion or in the 1.68 h of motion before the onsets. In 9 unstable-loop runs
+the guardian tripped before the reference criterion held: 3 with a negative
+latency and 6 where it never held (D12). Without the guardian, the frozen
+controller was again stopped in none of 1,000 runs and reached up to 63.4 N;
+with it, the peak was at most 17.7 N. The three earlier campaigns are
+reported as run, with the criterion each failed.
+
 ## Synthesis (22 November 2026, with D11)
 
 `make synth`, with Yosys and nextpnr; both parts meet the 12 MHz clock. D11
@@ -193,7 +213,7 @@ iCE40 UP5K (5,280 cells), which has not been placed and routed.
 
 ## Notes against specification v0
 
-To be carried into the deviation log:
+Recorded in the deviation log: 1 as D1, 8 as D2, and 2 to 7 as D13.
 
 1. `bypass_mon` is a new input, so that the state light can show amber when
    the guardian is bypassed (R7); section 6 does not list it. It only drives

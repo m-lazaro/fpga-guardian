@@ -7,7 +7,7 @@ export PATH := $(OSS_CAD)/bin:$(PATH)
 RTL := rtl/sync2.v rtl/quad_decoder.v rtl/pos_tracker.v rtl/adc_front.v \
        rtl/guardian_core.v rtl/guardian_top.v
 
-.PHONY: all params lint prove bmc cover prove-top cover-top formal sim \
+.PHONY: all params lint prove bmc cover prove-top cover-top formal mutants sim \
         campaign campaign-dry analyze synth synth-ice40 synth-ecp5 clean
 
 # Closed-loop bench model around the RTL (protocol v0, section 4).
@@ -93,6 +93,10 @@ cover-top:
 	cd formal && sby -f guardian_top.sby cover
 
 formal: prove bmc cover prove-top cover-top
+
+# Broken copies of the core: the bounded check must fail on each
+mutants:
+	python3 formal/mutants.py
 
 clean:
 	rm -rf formal/*/ obj_dir $(SIM_DIR) $(SYN)

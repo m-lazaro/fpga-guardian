@@ -1,5 +1,6 @@
 # SymbiYosys job for the guardian safety core (specification v0, section 7).
-#   prove: k-induction with the production parameters (P1 to P12)
+#   prove: k-induction with the production parameters (P1 to P14 and the
+#          assertions of D8, D9 and D11)
 #   bmc:   bounded check from power-on with short timers, so that a broken
 #          design gives a concrete counterexample trace
 #   cover: reachability with the same short timers (the run state, each

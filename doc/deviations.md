@@ -353,3 +353,57 @@ changed, why and what it affects. The log is reported with the results
   `sim/master_seed_d11.txt`, fixed before its run.
 - Proposed on 22 November 2026. Approved by the author on 27 November 2026,
   with the order to run the fourth campaign.
+
+## D12 (28 November 2026): trips that come before the reference condition
+
+- **Change:** the log now states how the analysis counts a run in which the
+  guardian trips before its trip condition holds on the reference channels.
+  If the condition holds later, the latency is negative. If the trip stops
+  the fault before the condition ever holds, there is no latency to time.
+  Both meet the latency criterion, and both are counted and reported for
+  each fault. The summary now gives the two counts apart.
+- **Why:** the protocol (sections 5 and 6) times the latency from t_cond and
+  does not foresee a trip before it. The guardian reads its own sensor, with
+  an SF8 setpoint on the safe side of the criterion (D10, D11), so it can
+  trip first. A trip before the condition holds stops the hazard sooner than
+  the criterion asks.
+- **When:** the rule has been in the analysis script since the first
+  campaign (commit 584eb2b, frozen before its run), so no campaign was
+  judged by a rule chosen after its results. It was not written down until
+  now.
+- **Counts,** in the campaigns of 18, 20, 22 and 27 November 2026:
+  - Unstable loop: 2, 0, 1 and 3 runs with a negative latency; 1, 1, 13 and
+    6 where the condition never held.
+  - Encoder channel stuck: 10, 10, 12 and 12 runs with a negative latency,
+    down to -365.9 ms, all stopped by the position check of SF6. Why the
+    guardian sees the mismatch first is still under investigation.
+  - No other fault has either.
+- **Affects:** test protocol, sections 5 and 7. No criterion and no campaign
+  result changes.
+- Approved by the author on 28 November 2026.
+
+## D13 (28 November 2026): choices the specification leaves open
+
+- **Change:** none in behaviour. Six choices made when the RTL was written
+  (15 November 2026), until now listed only in the README, are recorded here.
+  1. R2 leaves the charge pump's frequency open; it is driven at 25 kHz.
+  2. SF5: after power-on the heartbeat timer starts at T_hb_min, so the
+     first edge from a controller that is already running is not taken as
+     too fast.
+  3. SF2: a gap of T_min with no count ends a run of fast counts, so a speed
+     trip can be reset once the link has stopped.
+  4. P8 is proved as two step properties: the bucket gains at most one unit
+     (P_avg dt) per tick and loses at least the work charged. The bound over
+     any interval, B_max + P_avg T plus one count of work, follows by summing
+     them; that sum is an argument on paper, not part of the machine proof.
+  5. If absolute readings stop for three periods, the position is no longer
+     valid, so SF3 trips.
+  6. While tripped, each absolute reading reloads the incremental count, so
+     a repaired channel can be re-armed; while running, readings only check
+     it, with a tolerance of 8 counts (SF6).
+- **Why:** the specification does not fix these points. Recording them lets
+  every behaviour of the RTL be traced either to the registered documents or
+  to this log.
+- **Affects:** specification, sections 5 (SF2, SF3, SF5, SF6), 6 (R2) and 7
+  (P8). No result changes.
+- Approved by the author on 28 November 2026.

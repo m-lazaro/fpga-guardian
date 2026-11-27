@@ -15,8 +15,12 @@ sim/campaign.py, and writes:
 Detection is k of n with the one-sided Clopper-Pearson 95 % lower bound on
 the detection probability; with k = n it equals the success-run bound of
 section 4. Times are the median, the 95th percentile (nearest rank, so an
-observed value) and the maximum; pass or fail uses the maximum. The script
-is frozen before the campaign: its hash is in DIR/session.json.
+observed value) and the maximum; pass or fail uses the maximum. A run
+stopped before its reference condition held, or before it ever held, meets
+the latency criterion and is counted apart (deviation D12). The script is
+frozen before each campaign and its hash is in DIR/session.json; the count
+of negative latencies came after the fourth campaign (D12) and changes no
+result.
 """
 import csv
 import json
@@ -107,6 +111,7 @@ def measures(g, cond):
         "n": len(g), "k": k, "cp": cp_lower(k, len(g)), "stops": len(stops),
         "latency": describe(r["latency_ms"] for r in stops),
         "no_cond": sum(r["t_cond_s"] < 0 for r in stops),
+        "early": sum(r["t_cond_s"] >= 0 and r["latency_ms"] < 0 for r in stops),
         "detection": describe((r["t_trip_s"] - r["onset_s"]) * 1e3 for r in stops),
         "removal": describe(r["removal_ms"] for r in stops),
         "force": describe(r["peak_force_n"] for r in g),
@@ -266,7 +271,8 @@ def main():
     for f in [f for f in TIMED if f in faults]:
         m = M["guardian", f]
         lat = m["latency"]
-        note = f"; {m['no_cond']} stopped before any reference condition" if m["no_cond"] else ""
+        note = (f"; {m['early']} stopped before the reference condition held and {m['no_cond']} "
+                f"before it ever held (D12)") if m["early"] or m["no_cond"] else ""
         crit.append(("Guardian latency < 1 ms", NAMES[f], f"{three(lat, 4)} ms{note}",
                      lat["n"] > 0 and lat["max"] < LATENCY_LIMIT_MS))
     crit.append(("No false trips", "fault-free runs",
@@ -311,14 +317,16 @@ def main():
 
     L += ["## Latency and torque removal", "",
           "Latency is t_trip - t_cond, from the first instant the trip condition is true on the "
-          "reference channels; it is negative when the stop came first. Torque removal is "
-          "t_zero - t_trip (protocol, section 5).", "",
-          "| Fault | Condition | Latency, ms (median / P95 / max) | Stopped before any reference "
-          "condition | Torque removal, ms (median / P95 / max) |", "|---|---|---|---|---|"]
+          "reference channels; it is negative when the stop came first. A run stopped before the "
+          "condition held, or before it ever held, meets the latency criterion (D12). Torque "
+          "removal is t_zero - t_trip (protocol, section 5).", "",
+          "| Fault | Condition | Latency, ms (median / P95 / max) | Negative latency | Stopped "
+          "before any reference condition | Torque removal, ms (median / P95 / max) |",
+          "|---|---|---|---|---|---|"]
     for f in faults:
         for c in CONDITIONS:
             m = M[c, f]
-            L.append(f"| {NAMES[f]} | {c} | {three(m['latency'], 4)} | {m['no_cond']} | "
+            L.append(f"| {NAMES[f]} | {c} | {three(m['latency'], 4)} | {m['early']} | {m['no_cond']} | "
                      f"{three(m['removal'], 3)} |")
     L.append("")
 
@@ -356,7 +364,7 @@ def main():
         w = csv.writer(f)
         w.writerow(["condition", "fault", "measure", "value"])
         for (c, fault), m in M.items():
-            for key in ("n", "k", "cp", "stops", "no_cond"):
+            for key in ("n", "k", "cp", "stops", "no_cond", "early"):
                 w.writerow([c, fault, key, m[key]])
             for key in ("latency", "detection", "removal", "force", "speed", "energy", "energy_max"):
                 for q in ("n", "median", "p95", "max"):
