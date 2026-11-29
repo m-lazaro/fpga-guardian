@@ -236,3 +236,13 @@ Recorded in the deviation log: 1 as D1, 8 as D2, and 2 to 7 as D13.
    rail, so SF6 as registered cannot see it. Every reset now runs a
    shunt-calibration self-test of the load cell (deviation D2); a short that
    appears during a run is found at the next reset.
+
+## Licence and authorship
+
+Copyright 2026 Marcos Lázaro Díaz. The code and hardware descriptions are
+under the Apache License 2.0 (`LICENSE`, `NOTICE`); the documents, figures
+and data are under CC BY 4.0. Developed by Marcos Lázaro Díaz together with
+an AI assistant (Claude, by Anthropic). To cite this work, see
+`CITATION.cff`. The specification, hazard analysis and test protocol were
+registered on OSF on 13 November 2026, and this repository's history dates
+every later change.

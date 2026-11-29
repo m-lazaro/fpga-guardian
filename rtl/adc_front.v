@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // Load-cell ADC front end: removes the offset, scales the code to Q7.8
 // newtons with saturation, and flags codes at either rail (SF6). A force
 // beyond the Q7.8 range saturates at +-128 N, which is above F_max, so SF1

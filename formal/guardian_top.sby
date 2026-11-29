@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Marcos Lázaro Díaz
 # SymbiYosys job for the whole guardian: synchronisers, front ends and core.
 #   prove: k-induction with the production parameters; every module's own
 #          properties plus the pin-to-latch latency properties of the top

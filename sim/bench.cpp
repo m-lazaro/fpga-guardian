@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // Closed-loop model of the phase 1 bench around the guardian RTL (test
 // protocol v0, section 4: "the RTL runs in Verilator inside a model of the
 // bench: motor, link, driver delay, the arm dummy and the controller").

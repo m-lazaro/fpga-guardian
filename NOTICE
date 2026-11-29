@@ -1,0 +1,7 @@
+FPGA Guardian
+Copyright 2026 Marcos Lázaro Díaz
+
+This product includes the FPGA Guardian, an independent safety monitor for a
+rehabilitation robot: its RTL, formal properties, closed-loop simulation
+bench and analysis, developed by Marcos Lázaro Díaz (Universidad Politécnica de
+Madrid).

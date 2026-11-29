@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // 4x quadrature decoder for the guardian's own incremental encoder channel.
 // One count per legal transition; +theta is 00 -> 01 -> 11 -> 10 -> 00.
 // Both channels changing in the same tick is illegal (SF6). Inputs must be

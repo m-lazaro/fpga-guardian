@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Marcos Lázaro Díaz
 # SymbiYosys job for the guardian safety core (specification v0, section 7).
 #   prove: k-induction with the production parameters (P1 to P14 and the
 #          assertions of D8, D9 and D11)

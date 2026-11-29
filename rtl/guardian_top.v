@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // FPGA Guardian top level: power-on reset, synchronisers, encoder and
 // load-cell front ends, and the safety core (specification v0, section 6).
 //

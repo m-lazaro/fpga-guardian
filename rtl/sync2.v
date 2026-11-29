@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // Two-flop synchroniser for W independent asynchronous inputs (specification
 // v0, section 6). Its two cycles of latency count in the reaction budget.
 `default_nettype none

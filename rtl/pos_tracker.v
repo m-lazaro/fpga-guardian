@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // Joint position for SF3 and SF4 from the guardian's own encoder (I2): the
 // incremental count, initialised from the absolute reading and checked
 // against it (SF6). While `hold` is high (the guardian is tripped), every

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Marcos Lázaro Díaz
 """Analysis of the guardian's simulation campaign (test protocol v0, section 7).
 
     analyze.py DIR

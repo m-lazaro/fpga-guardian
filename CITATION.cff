@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite it as below."
+title: "FPGA Guardian: an independent, formally verified safety monitor for a planar rehabilitation robot"
+type: software
+authors:
+  - family-names: "Lázaro Díaz"
+    given-names: "Marcos"
+    affiliation: "Universidad Politécnica de Madrid"
+    orcid: "https://orcid.org/0009-0008-7805-7302"
+repository-code: "https://github.com/m-lazaro/fpga-guardian"
+license: Apache-2.0
+keywords:
+  - safety monitor
+  - FPGA
+  - formal verification
+  - rehabilitation robotics
+abstract: >-
+  An independent, formally verified FPGA safety monitor for an open planar
+  upper-limb rehabilitation robot. It removes motor torque when handle
+  force, speed, workspace, energy delivered to the person, the controller's
+  heartbeat or sensor health leave set limits. The repository holds the RTL,
+  its formal properties, the closed-loop simulation bench and the analysis
+  of a preregistered test protocol.

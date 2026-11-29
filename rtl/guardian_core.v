@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Marcos Lázaro Díaz
 // Guardian safety core: safety functions SF1 to SF7 of the FPGA Guardian
 // specification v0 (frozen and registered on OSF on 13 November 2026), and
 // SF8, force oscillation (deviation D4).

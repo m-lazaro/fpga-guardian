@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Marcos Lázaro Díaz
 # FPGA Guardian -- build, lint, formal, simulation and synthesis targets.
 # The open toolchain (OSS CAD Suite) lives on the JUEGOS disk; override
 # OSS_CAD if it moves. Nothing is installed system-wide.

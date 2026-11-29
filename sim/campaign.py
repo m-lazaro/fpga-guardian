@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Marcos Lázaro Díaz
 """Simulation campaign of the FPGA guardian (test protocol v0, sections 4 and 5).
 
     campaign.py --out DIR --master-seed N [--runs 1000] [--clean-runs 16]
