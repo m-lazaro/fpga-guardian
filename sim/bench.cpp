@@ -276,6 +276,14 @@ public:
             ab_prev_ = faulty_ab(ref_inc_);
         }
         faulty_ = true;
+        if (fault_ == Fault::EncStuck) {
+            // D14: count that step at the onset, on its own; at the next 1 us
+            // sample it could coincide with a count from the motion, and a
+            // change of both channels counts nothing
+            const int ab = faulty_ab(ref_inc_);
+            ref_inc_ += quad_step(ab_prev_, ab);
+            ab_prev_ = ab;
+        }
         if (fault_ == Fault::Frozen) t_cond_ = last_hb_edge_ + T_HB_MAX;
         if (fault_ == Fault::LcOpen) t_cond_ = onset_;
 

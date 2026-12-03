@@ -192,10 +192,12 @@ under 1 ms in all six timed faults (at most 0.25 ms in the unstable loop and
 0.63 ms in the others), and there was no false trip in 64 min of fault-free
 motion or in the 1.68 h of motion before the onsets. In 9 unstable-loop runs
 the guardian tripped before the reference criterion held: 3 with a negative
-latency and 6 where it never held (D12). Without the guardian, the frozen
-controller was again stopped in none of 1,000 runs and reached up to 63.4 N;
-with it, the peak was at most 17.7 N. The three earlier campaigns are
-reported as run, with the criterion each failed.
+latency and 6 where it never held (D12). In 12 encoder-fault runs it also
+tripped first; D12 gives the cause, and D14 corrects the reference decoder
+for one of them. Without the guardian, the frozen controller was again
+stopped in none of 1,000 runs and reached up to 63.4 N; with it, the peak
+was at most 17.7 N. The three earlier campaigns are reported as run, with
+the criterion each failed.
 
 ## Synthesis (22 November 2026, with D11)
 

@@ -375,12 +375,22 @@ changed, why and what it affects. The log is reported with the results
   - Unstable loop: 2, 0, 1 and 3 runs with a negative latency; 1, 1, 13 and
     6 where the condition never held.
   - Encoder channel stuck: 10, 10, 12 and 12 runs with a negative latency,
-    down to -365.9 ms, all stopped by the position check of SF6. Why the
-    guardian sees the mismatch first is still under investigation.
+    down to -365.9 ms, all stopped by the position check of SF6. All 44
+    were rerun on 29 November 2026 and reproduce exactly. In 43, the model
+    gives the guardian each absolute reading at once, while the incremental
+    count first passes the synchroniser, the decoder and the tracker (4
+    clock ticks, 0.33 µs). When a reading lands on a count change, the
+    guardian sees a mismatch one count larger and trips one count before
+    the reference, which waits for the next count: 0.3 to 366 ms later,
+    depending on how slowly the link moves. This is on the safe side and
+    cannot cause a false trip, since normal motion leaves a mismatch of 0
+    or 1 count against a tolerance of 8. The other run came from an error
+    in the reference decoder, corrected by D14.
   - No other fault has either.
 - **Affects:** test protocol, sections 5 and 7. No criterion and no campaign
   result changes.
-- Approved by the author on 28 November 2026.
+- Approved by the author on 28 November 2026. The cause of the encoder runs
+  was added on 29 November 2026.
 
 ## D13 (28 November 2026): choices the specification leaves open
 
@@ -407,3 +417,30 @@ changed, why and what it affects. The log is reported with the results
 - **Affects:** specification, sections 5 (SF2, SF3, SF5, SF6), 6 (R2) and 7
   (P8). No result changes.
 - Approved by the author on 28 November 2026.
+
+## D14 (29 November 2026): the reference counts the encoder fault's own step at the onset
+
+- **Change:** when the stuck channel holds a level other than the one it
+  had, the fault itself makes one step of the count. The bench's reference
+  decoder now counts that step at the onset; before, it counted it at the
+  next 1 µs sample.
+- **Why:** D5 has the reference decoder start from the channels the
+  guardian saw last, so that it counts this step. At the next sample,
+  though, the step can coincide with a count from the motion. The decoder
+  then sees both channels change at once, which a quadrature decoder
+  cannot count, and counts neither. This happened in one run of the fourth
+  campaign: the guardian, which samples 12 times per microsecond, counted
+  both steps, so the reference condition held 0.3 ms late and the latency
+  came out at -0.2998 ms (D12).
+- **Check:** the corrected bench reran the 12 blocks of the fourth campaign
+  with an encoder trip before the reference condition, and 6 other blocks:
+  252 rows. 250 are identical to the campaign's. The other two are that
+  run, with and without the guardian: the reference condition now holds
+  0.3 ms earlier, and the guardian's latency goes from -0.2998 ms to
+  0.0002 ms, the value in the 6 other blocks. The 11 other early trips do
+  not change; D12 gives their cause.
+- **Affects:** test protocol, section 3 (latency timed from), through the
+  reference decoder of D5. Nothing in the guardian. The four campaigns
+  stand as run; that run already met the latency criterion under D12, and
+  later campaigns use the corrected decoder.
+- Approved by the author on 29 November 2026.
