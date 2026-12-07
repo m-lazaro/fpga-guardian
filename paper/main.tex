@@ -1,0 +1,139 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright 2026 Marcos Lázaro Díaz
+% Preprint 0. Build with `make paper`; every number in the text comes from
+% generated/numbers.tex, written by tools/paper.py from the campaign results.
+\documentclass[journal]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{generated/}}
+\input{generated/numbers}
+
+\begin{document}
+
+\title{An Independent, Formally Verified FPGA Safety Monitor for a Rehabilitation Robot: Design and Preregistered Fault-Injection Simulation}
+
+\author{Marcos~L\'azaro~D\'iaz%
+\thanks{M. L\'azaro D\'iaz is with the Universidad Polit\'ecnica de Madrid, Spain (ORCID 0009-0008-7805-7302).}%
+\thanks{Preprint, not peer reviewed.}}
+
+\markboth{Preprint, not peer reviewed}{L\'azaro D\'iaz: An Independent FPGA Safety Monitor for a Rehabilitation Robot}
+
+\maketitle
+
+\begin{abstract}
+Rehabilitation robots usually enforce their safety limits in the same software that controls them, so a controller that freezes or miscomputes can disable its own protection. We present an independent safety monitor, implemented on an FPGA, for a single-joint rehabilitation robot bench. It reads its own load cell and encoder, runs on its own clock and removes motor torque through two paths, Safe Torque Off and a phase relay, but it can never command motion. Eight safety functions cover force, speed, position, delivered energy, the controller heartbeat, sensor plausibility, latching and oscillation. We prove fourteen safety properties on the register-transfer-level design by k-induction and check that the proofs are not vacuous with cover properties and seeded mutants. We then test the monitor in a closed-loop simulation that runs the same RTL against a model of the bench, following a protocol registered before the first run: \NumFaults{} faults, \RunsPerFault{} runs each, paired with runs in which the controller enforces the same limits in software. In four campaigns of \RunsPerCampaign{} runs, every fault was detected in all runs (one at the next re-arm, by design) and no false trip occurred. Each of the first three campaigns exceeded the 1\,ms latency criterion for one fault, in \LateOne{}, \LateTwo{} and \LateThree{} of \RunsPerFault{} runs; after logged design changes, the fourth met every criterion, with a maximum latency of \FinalMaxLatency\,ms. The monitor adds protection against a frozen controller and sensor faults and reduces the energy delivered in two faults. All design files, proofs, data and deviations are openly available; hardware validation is the next step.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Safety monitor, rehabilitation robotics, FPGA, formal verification, fault injection, preregistration.
+\end{IEEEkeywords}
+
+% Drafting plan: sections 3 to 7 from 8 December, introduction, related work
+% and discussion on 12 December (plan approved on 6 December 2026).
+
+\section{Introduction}
+% TODO: problem, gap, the four contributions, map of the paper.
+
+\section{Related Work}
+% TODO: standards (IEC 80601-2-78, ISO 14971); independent supervisors
+% (SafeNet, PACE); runtime monitors; formal verification of hardware.
+
+\section{Requirements and Hazard Analysis}
+% TODO: the 24 hazards, the requirements, provisional limits, OSF registration.
+
+\section{Guardian Design}
+% TODO: architecture (Fig. 1), SF1-SF8 (Table I), latch and re-arm, the two
+% shutdown paths, self-test, latency budget, synthesis (Table VII).
+
+\begin{table}[t]
+\centering
+\caption{Synthesis and place and route with Yosys and nextpnr, for a 12\,MHz clock.}
+\label{tab:synthesis}
+\small
+\setlength{\tabcolsep}{4pt}
+\input{generated/tab_synthesis}
+\end{table}
+
+\section{Formal Verification}
+% TODO: P1-P14 (Table II), assumptions, k-induction, covers, mutants, scope.
+
+\section{Evaluation Protocol}
+% TODO: bench model (Table III), faults, reference channel and latency,
+% campaign structure (Fig. 2), criteria, seeds.
+
+\section{Results}
+
+\begin{table*}[t]
+\centering
+\caption{The four campaigns against the registered criteria. Each campaign ran \RunsPerCampaign{} runs; the change column lists the deviation it was the first to include.}
+\label{tab:campaigns}
+\input{generated/tab_campaigns}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Detection per fault and campaign (protective stops with the guardian, $k/n$), with the one-sided 95\,\% Clopper--Pearson lower bound on the detection probability.}
+\label{tab:detection}
+\input{generated/tab_detection}\\[2pt]
+{\footnotesize $^{a}$\,Detected by the self-test at the next re-arm (D3).}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Guardian latency in the fourth campaign (ms): median, 95th percentile and maximum, and the runs that stopped before the reference condition held (Neg.) or before it ever held (Never), as D12 counts them.}
+\label{tab:latency}
+\small
+\setlength{\tabcolsep}{4pt}
+\input{generated/tab_latency}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_latency}
+\caption{(a) Guardian latency per timed fault in the fourth campaign; runs that stopped before the reference condition are counted at the left edge. (b) Unstable-loop latency in the four campaigns, with the runs over 1\,ms in orange; runs that stopped before the reference condition are omitted. The dashed line is the 1\,ms criterion.}
+\label{fig:latency}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{With the guardian and with the same limits in controller software only, fourth campaign: stops, detection time ($t_{trip} - t_{onset}$), and peak handle force, peak handle speed and energy delivered to the dummy, each as median / maximum.}
+\label{tab:baseline}
+\input{generated/tab_baseline}\\[2pt]
+{\footnotesize $^{a}$\,None in the run; all at the next re-arm (D3).}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_traces_frozen}
+\caption{Frozen controller, fourth campaign: every run's handle force and speed aligned at the onset, with the guardian and with software limits only. The figures for the other faults are in the supplementary material.}
+\label{fig:traces-frozen}
+\end{figure*}
+
+\section{Limitations and Next Steps}
+% TODO: threats to validity and what the bench will measure.
+
+\section{Conclusion}
+% TODO
+
+\section*{Acknowledgment}
+% TODO: disclosure of the AI assistant as IEEE requires (system, sections,
+% level of use), wording to be approved by the author.
+
+\appendices
+\section{Deviations from the Registered Protocol}
+% TODO: D1-D14.
+\section{Property Statements}
+% TODO: P1-P14 in full.
+\section{Use of the AI Assistant}
+% TODO: the division of work, as in BASTION's appendix A.
+\section{Reproducibility}
+% TODO: commits, tool versions, seeds, OSF registration.
+The raw results of the four campaigns, one archive per campaign with the record
+of every run, the seeds and the traces, are on Zenodo under CC BY 4.0:
+\url{https://doi.org/10.5281/zenodo.24908370}.
+
+\end{document}

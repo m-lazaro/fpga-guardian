@@ -10,7 +10,7 @@ RTL := rtl/sync2.v rtl/quad_decoder.v rtl/pos_tracker.v rtl/adc_front.v \
        rtl/guardian_core.v rtl/guardian_top.v
 
 .PHONY: all params lint prove bmc cover prove-top cover-top formal mutants sim \
-        campaign campaign-dry analyze synth synth-ice40 synth-ecp5 clean
+        campaign campaign-dry analyze paper-data paper synth synth-ice40 synth-ecp5 clean
 
 # Closed-loop bench model around the RTL (protocol v0, section 4).
 # Verilator's own make defaults to -Os; -O3 gives the same results faster.
@@ -45,6 +45,18 @@ campaign-dry: sim
 
 analyze:
 	python3 tools/analyze.py $(CAMPAIGN)
+
+# Preprint 0: numbers, tables and figures from the four campaigns in
+# results/ (published on Zenodo), then the PDF with Tectonic, which lives on
+# the JUEGOS disk together with its package cache.
+TECTONIC_DIR ?= /media/marcos/JUEGOS/herramientas/tectonic
+paper-data:
+	python3 tools/paper.py results paper/generated
+
+paper: paper-data
+	mkdir -p paper/build
+	cd paper && TECTONIC_CACHE_DIR=$(TECTONIC_DIR)/cache XDG_CACHE_HOME=$(TECTONIC_DIR)/cache \
+	  $(TECTONIC_DIR)/bin/tectonic -X compile --outdir build main.tex
 
 # Synthesis and place and route with the open flow. The parallel test buses
 # of guardian_top need more pins than small packages have, so the parts are

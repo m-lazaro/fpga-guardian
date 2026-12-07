@@ -7,3 +7,7 @@ sim/build/
 *.fst
 results/
 syn/build/
+# Preprint build output (the generated tables and figures are kept)
+paper/build/
+# Python bytecode
+__pycache__/
