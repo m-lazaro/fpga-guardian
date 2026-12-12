@@ -444,3 +444,23 @@ changed, why and what it affects. The log is reported with the results
   stand as run; that run already met the latency criterion under D12, and
   later campaigns use the corrected decoder.
 - Approved by the author on 29 November 2026.
+
+## D15 (12 December 2026): the model's hard stops sit 12.9 mm beyond the workspace
+
+- **Change:** none in the guardian, in what the bench model does or in the
+  results. This entry records where the model's hard stops are, and the
+  comment in `sim/bench.cpp` now says so: each pad of D6 begins 96 counts
+  beyond the workspace limit, 12.9 mm at the handle, and the rigid stop is
+  25 mm further on.
+- **Why:** the specification gives the bench's workspace as ±60° about the
+  centre, 2 cm inside the hard stops, until the bench geometry exists, and
+  the hazard analysis (H3) has SF3 trip 2 cm before them. The bench model
+  was written with the stops 96 counts beyond the workspace limit, and its
+  comment said 2 cm. The difference was found while the preprint's model
+  table was checked against the code.
+- **Affects:** the simulation model only. The guardian, its limits, the
+  protocol and the analysis do not change, and the four campaigns stand as
+  run. The forces measured when the link reaches a stop depend on where the
+  stop is, as they depend on the pads' placeholder values (D6). The bench
+  design will set the real stops, as the specification foresees.
+- Approved by the author on 12 December 2026.

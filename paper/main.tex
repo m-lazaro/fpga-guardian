@@ -65,7 +65,7 @@ Seven requirements on the cut path follow: pull-downs that hold both outputs low
 IEC~80601-2-78 sets no numeric limits; it asks the manufacturer to set them through risk management. The values used here are therefore placeholders, each registered with the source that will fix it: a handle force of 50\,N, above the controller's 45\,N force cap; a handle speed of 1\,m/s, above normal reaching speeds in therapy; a workspace of $\pm60^\circ$, inside the hard stops; an energy allowance of 2\,J refilled at 10\,W; and a heartbeat window of 0.25 to 3\,ms for a 1\,kHz loop. None has been validated with people. Before its fault campaign, the hardware protocol checks the force limit against 10\,min of normal reaches and 10 deliberate hard pushes.
 
 \subsection{Registration and Deviations}
-The specification, the hazard analysis and the test protocol were frozen and registered on OSF on 13 November 2026, under embargo until this preprint~\cite{osf2026}, three days before the first simulation run. Every later change is logged with its date, its reason and its approval as a deviation, D1 to D14 (Appendix~\ref{app:deviations}). Each of the four campaigns of Section~\ref{sec:results} ran under the deviations approved before it started.
+The specification, the hazard analysis and the test protocol were frozen and registered on OSF on 13 November 2026, under embargo until this preprint~\cite{osf2026}, three days before the first simulation run. Every later change is logged with its date, its reason and its approval as a deviation, D1 to D15 (Appendix~\ref{app:deviations}). Each of the four campaigns of Section~\ref{sec:results} ran under the deviations approved before it started.
 
 \section{Guardian Design}
 \label{sec:design}
@@ -227,7 +227,7 @@ Part & Model \\
 Simulation & guardian RTL at 12\,MHz; mechanics every 1\,\textmu s \\
 Link & 0.35\,m; 0.08\,kg\,m$^2$ with the rotor (0.65\,kg at the handle); friction of 0.8\,N (Coulomb) and 0.5\,N\,s/m \\
 Arm dummy & 2\,kg, 30\,N/m, 10\,N\,s/m \\
-Hard stops (D6) & a 25\,mm pad of 5\,kN/m and 50\,N\,s/m from 96 counts (12.9\,mm) beyond the workspace limit, then 100\,kN/m and 200\,N\,s/m \\
+Hard stops (D6, D15) & a 25\,mm pad of 5\,kN/m and 50\,N\,s/m from 96 counts (12.9\,mm) beyond the workspace limit, then 100\,kN/m and 200\,N\,s/m \\
 Motor, driver & 0.8\,N\,m/A; current limit 15\,A (34\,N at the handle), rated 10\,A; current loop 0.5\,ms; STO response 20\,\textmu s; decay 0.3\,ms \\
 Relay (D6) & pick-up 8\,ms; drop-out 6\,ms after the last pump edge; pump hold 200\,\textmu s; braking through 0.2\,$\Omega$ phases and 0.1\,$\Omega$ resistors \\
 Guardian's sensors & converter at 8\,kSPS, 24 bits, $\pm$200\,N, 250\,\textmu s filter delay, 0.05\,N rms noise; encoder of 16,384 counts per revolution, absolute reading at 10\,kHz \\
@@ -403,9 +403,9 @@ In the unstable loop the two conditions were alike: both stopped every run throu
 \appendices
 \section{Deviations from the Registered Protocol}
 \label{app:deviations}
-The deviation log in the repository records each change in full, with its date, its reason, what it affects and its approval. In summary, with the date of each entry, all in November 2026:
+The deviation log in the repository records each change in full, with its date, its reason, what it affects and its approval. In summary, with the day of each entry, in November 2026 unless stated:
 
-\begin{IEEEdescription}[\IEEEsetlabelwidth{D14}]
+\begin{IEEEdescription}[\IEEEsetlabelwidth{D15}]
 \item[D1] (15) An input that tells the guardian it is bypassed. It only drives the state light, which R7 asks to show a bypass; no safety function reads it.
 \item[D2] (15) The load-cell self-test at every reset (Section~\ref{sec:design}), with P13 and a stricter P4. A signal shorted across the bridge reads 0\,N, which no check during a run can detect; a short that appears during a run is found at the next reset.
 \item[D3] (15) The registered load-cell fault, opened or shorted, runs as two cases: opened, expected to stop through SF6; shorted, expected to go on until the self-test of the next reset fails.
@@ -420,6 +420,7 @@ The deviation log in the repository records each change in full, with its date, 
 \item[D12] (28) How the analysis counts a trip that comes before the reference condition: as meeting the latency criterion, reported apart. The rule had been in the analysis script since before the first campaign, but not in the log.
 \item[D13] (28) Six choices the specification leaves open, made when the RTL was written: the pump at 25\,kHz; the heartbeat timer starting at $T_{hb,min}$ after power-on; a gap of $T_{min}$ ending a run of fast counts; P8 as two step properties; an invalid position after three missing absolute readings; and, while tripped, each absolute reading reloading the count.
 \item[D14] (29) The reference decoder counts the stuck channel's own step at the onset. Rerun with the correction, one run of the fourth campaign moved from $-0.2998$ to 0.0002\,ms; the campaigns stand as run.
+\item[D15] (12 December) The bench model puts each hard stop's pad 96 counts, 12.9\,mm at the handle, beyond the workspace limit; the specification and the hazard analysis place the stops 2\,cm beyond it. Found while this paper was written; the campaigns stand as run, and the bench design will set the real stops.
 \end{IEEEdescription}
 \section{Property Statements}
 \label{app:props}

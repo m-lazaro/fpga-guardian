@@ -89,7 +89,7 @@ constexpr double C_D = 10.0;        // N s/m, dummy damper (measured)
 constexpr double M_EFF = J_LINK / (R * R) + M_D;
 constexpr double F_COUL = 0.8;      // N at the handle (target <= 1 N)
 constexpr double B_VISC = 0.5;      // N s/m at the handle
-constexpr double TH_STOP = (2730 + 96) * DTH;  // hard stops 2 cm outside the workspace
+constexpr double TH_STOP = (2730 + 96) * DTH;  // pads start 96 counts (12.9 mm at the handle) beyond the workspace (D15)
 // Padded stops (deviation D6): a 25 mm pad, then the rigid stop
 constexpr double PAD = 0.025;                  // m, pad thickness (part choice)
 constexpr double K_PAD = 5e3, C_PAD = 50.0;    // N/m and N s/m, pad (part choice)
