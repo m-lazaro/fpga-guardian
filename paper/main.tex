@@ -7,6 +7,8 @@
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
 \usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
 \usepackage{url}
 \usepackage[hidelinks]{hyperref}
 \graphicspath{{generated/}}
@@ -32,7 +34,7 @@ Rehabilitation robots usually enforce their safety limits in the same software t
 Safety monitor, rehabilitation robotics, FPGA, formal verification, fault injection, preregistration.
 \end{IEEEkeywords}
 
-% Drafting plan: sections 3 to 7 from 8 December, introduction, related work
+% Drafting plan: sections 3 to 7 from 7 December, introduction, related work
 % and discussion on 12 December (plan approved on 6 December 2026).
 
 \section{Introduction}
@@ -43,11 +45,114 @@ Safety monitor, rehabilitation robotics, FPGA, formal verification, fault inject
 % (SafeNet, PACE); runtime monitors; formal verification of hardware.
 
 \section{Requirements and Hazard Analysis}
-% TODO: the 24 hazards, the requirements, provisional limits, OSF registration.
+\label{sec:requirements}
+
+The guardian is specified for the phase~1 bench: one actuated joint in a horizontal plane, a 0.35\,m aluminium link with a handle at its end, a load cell that measures the force along the handle's arc, and a separate computer that runs a 1\,kHz impedance controller. Gravity does no work on the link, so an unpowered motor leaves the handle free and the safe state is zero torque. The motor, the driver, the sensors and the FPGA board are chosen with the first parts order; until then, the model of Section~\ref{sec:protocol} stands in for them.
+
+\subsection{Hazard Analysis}
+The hazard analysis follows ISO~14971~\cite{iso14971}. IEC~80601-2-78~\cite{iec80601278}, the particular standard for rehabilitation robots, does not strictly apply, since the bench has no patient and no clinical function, but its clauses on stops, unintended movement and essential performance are applied as design references and mapped one by one to the analysis. It lists 24 hazards: eight mechanical, four electrical, seven of the control system and five of use. Each risk is graded from five levels of severity and five of probability, and no powered test may start while any hazard is graded High. With the controls in place, 22 hazards end Low; mains shock and fire stay Medium, because their severity cannot be reduced.
+
+One rule of the analysis shapes this paper. A systematic fault, such as an error in the RTL or a wrong parameter, has no probability that can be estimated, so its risk is judged on severity alone: it is acceptable only if the harm after controls is minor, or if the control is verified both by a formal proof and by a bench fault test. The guardian is that control for most hazards of the control system, so it needs both kinds of evidence: the proofs of Section~\ref{sec:formal}, and fault injection, first in the simulation reported here and then on the hardware bench.
+
+The guardian controls the hazards in which the robot pushes, jerks or drives the arm: a runaway or a wrong gain, a sign or encoder error that drives the arm past its range, an unstable loop, a frozen controller, a lost or drifting sensor, unexpected motion at a restart, and energy left in the driver after a trip. In the order of controls that ISO~14971 sets, hard stops and current limits come first, the guardian second and operating rules last. Failures of the guardian itself are controlled outside its logic, by pull-downs on its outputs and by a relay that drops when its clock stops.
+
+\subsection{Requirements}
+Five independence rules come first. The safety functions use only the guardian's own inputs: its encoder, its load-cell converter, the heartbeat line, the reset button, the e-stop monitor and the relay feedback (I1). Its encoder has an absolute reading and is not shared with the controller (I2). It has its own oscillator and regulator and does not boot through the controller (I3). Its outputs go straight to the driver's STO input and to a relay on the motor's phase wires, never through the controller (I4). The e-stop breaks the same cut path in hardware, in series and independent of the FPGA, which only monitors it and so cannot delay it (I5).
+
+Seven requirements on the cut path follow: pull-downs that hold both outputs low while the FPGA is unpowered or unconfigured (R1); a relay coil fed through a charge pump, so that a frozen FPGA drops it (R2); an auxiliary contact, mechanically linked to the main ones, that reveals a welded relay (R3); a tripped state at power-on (R4); the e-stop in series with both cut paths, and latched as a trip (R5); no energy left in the driver able to drive the motor after a trip, even when the relay acts alone (R6); and state lights (R7). The guardian must drop both outputs less than 1\,ms after a limit is crossed, which the hazard analysis takes as the essential performance of the bench in the sense of IEC~80601-2-78. It can remove torque but never command it, and its limits are synthesis parameters, so the controller cannot change them.
+
+\subsection{Provisional Limits}
+IEC~80601-2-78 sets no numeric limits; it asks the manufacturer to set them through risk management. The values used here are therefore placeholders, each registered with the source that will fix it: a handle force of 50\,N, above the controller's 45\,N force cap; a handle speed of 1\,m/s, above normal reaching speeds in therapy; a workspace of $\pm60^\circ$, inside the hard stops; an energy allowance of 2\,J refilled at 10\,W; and a heartbeat window of 0.25 to 3\,ms for a 1\,kHz loop. None has been validated with people. Before its fault campaign, the hardware protocol checks the force limit against 10\,min of normal reaches and 10 deliberate hard pushes.
+
+\subsection{Registration and Deviations}
+The specification, the hazard analysis and the test protocol were frozen and registered on OSF on 13 November 2026, under embargo until this preprint~\cite{osf2026}, three days before the first simulation run. Every later change is logged with its date, its reason and its approval as a deviation, D1 to D14 (Appendix~\ref{app:deviations}). Each of the four campaigns of Section~\ref{sec:results} ran under the deviations approved before it started.
 
 \section{Guardian Design}
-% TODO: architecture (Fig. 1), SF1-SF8 (Table I), latch and re-arm, the two
-% shutdown paths, self-test, latency budget, synthesis (Table VII).
+\label{sec:design}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >={Stealth[length=4pt]},
+  blk/.style={draw, rounded corners=1pt, align=center, minimum height=0.8cm, inner sep=2pt},
+  lbl/.style={font=\scriptsize, align=center},
+  sig/.style={->, semithick},
+  pow/.style={line width=1.2pt}]
+\node[blk, minimum width=1.5cm] (ctrl) at (0,0) {Controller\\1\,kHz};
+\node[blk, minimum width=1.3cm] (drv) at (2.9,0) {Driver};
+\node[blk, minimum width=1.3cm] (rly) at (4.9,0) {Phase\\relay};
+\node[blk, minimum width=1.4cm] (mot) at (7.0,0) {Motor\\and link};
+\node[blk, minimum width=6.9cm, minimum height=1.2cm] (grd) at (4.4,-2.75)
+  {\textbf{Guardian (FPGA)}: SF1--SF8 and one latch\\own oscillator and regulator};
+\draw[sig] (ctrl) -- node[lbl, above] {torque} (drv);
+\draw[pow] (drv) -- (rly);
+\draw[pow] (rly) -- (mot);
+\draw[sig] (2.9,-2.15) -- (2.9,-0.4);
+\draw[sig] (4.6,-2.15) -- (4.6,-0.4);
+\node[draw, fill=white, minimum width=2.6cm, minimum height=0.36cm, inner sep=1pt, font=\scriptsize] at (3.75,-1.2) {e-stop};
+\node[lbl, anchor=east] at (2.86,-0.72) {\texttt{run\_sto}};
+\node[lbl, anchor=east] at (4.56,-0.72) {\texttt{run\_relay}};
+\draw[sig] (3.35,-1.38) -- node[lbl, right] {monitor} (3.35,-2.15);
+\draw[sig] (5.2,-0.4) -- (5.2,-2.15);
+\node[lbl, anchor=west] at (5.24,-0.72) {\texttt{relay\_fb}};
+\draw[sig] (7.0,-0.4) -- (7.0,-2.15);
+\node[lbl, anchor=east] at (6.95,-1.62) {own encoder\\and load cell};
+\draw[sig] (ctrl.south) |- node[lbl, pos=0.3, right] {heartbeat} (0.95,-2.45);
+\node[lbl] (rst) at (0.15,-3.1) {reset};
+\draw[sig] (rst) -- (0.95,-3.1);
+\end{tikzpicture}
+\caption{The guardian beside the controller. It reads its own encoder and load cell, runs on its own oscillator and regulator, and drives two cut paths: \texttt{run\_sto} to the driver's STO input, and \texttt{run\_relay}, which holds the relay on the motor's phase wires closed through a charge pump and, when it drops, lets the relay brake the motor through resistors (D6). The e-stop breaks both paths in hardware; the guardian only monitors it.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Architecture}
+The guardian sits beside the controller, not inside it (Fig.~\ref{fig:architecture}). The controller sends torque commands to the driver and toggles a heartbeat line once per control cycle. The guardian reads its own sensors: the quadrature channels of a dedicated encoder with 16,384 counts per revolution, the absolute reading of the same encoder, and a load-cell converter at 8\,kSPS. It drives two outputs, both energize-to-run: \texttt{run\_sto} to the driver's Safe Torque Off (STO) input, and \texttt{run\_relay}, a toggling signal that keeps a relay on the motor's phase wires closed through a charge pump. Any trip drops both in the same clock cycle, and nothing the controller sends can raise them.
+
+The RTL is Verilog for one 12\,MHz clock domain, with no soft processor, so that the safety logic is small enough to prove whole. A top level holds the power-on reset, a two-flop synchroniser for every asynchronous input, a 4$\times$ quadrature decoder that flags illegal transitions, a position tracker that the absolute reading initialises and checks, and the load-cell front end, with offset, gain, saturation and rail detection. The safety core holds the eight safety functions, the latch and the outputs. Arithmetic is fixed-point and saturating, and each limit is a synthesis parameter derived from its physical value by one script. The SPI masters for the converter and the absolute encoder, and a UART logger that only reads the safety state, are not written yet: the RTL takes their data on parallel test inputs, which the bench model drives.
+
+\begin{table*}[t]
+\centering
+\caption{The eight safety functions. Every limit is a provisional placeholder (Section~\ref{sec:requirements}).}
+\label{tab:sf}
+\footnotesize
+\begin{tabular}{@{}l p{10.4cm} p{4.0cm}@{}}
+\toprule
+Function & Trips when & Parameters \\
+\midrule
+SF1 Force & the handle force $|F|$ exceeds $F_{max}$ for $N_F$ consecutive samples of the guardian's converter & $F_{max} = 50$\,N, $N_F = 2$ \\
+SF2 Speed & $K_v$ consecutive encoder counts in the same direction each arrive less than $T_{min}$ apart; a gap of $T_{min}$ ends the run (D13) & 1\,m/s, so $T_{min} = 134$\,\textmu s; $K_v = 3$ \\
+SF3 Workspace & the joint angle leaves $[\theta_{min}, \theta_{max}]$, or the position is not valid, as after three missing absolute readings (D13) & $\pm60^\circ$ \\
+SF4 Energy & the energy bucket of (\ref{eq:bucket}) falls below zero & $B_{max} = 2$\,J, $P_{avg} = 10$\,W \\
+SF5 Heartbeat & a heartbeat edge comes later than $T_{hb,max}$ or sooner than $T_{hb,min}$ after the previous one & 0.25 to 3\,ms \\
+SF6 Sensor health & converter data missing for 3 sample periods; the converter at a rail for $N_F$ samples; an illegal quadrature transition; incremental and absolute positions more than 8 counts apart; relay feedback against the relay command for 20\,ms; the e-stop open & tolerance 8 counts (0.18$^\circ$) \\
+SF7 Latch and reset & any cause sets the latch; it clears only on a valid manual reset with a passed self-test (D2); the relay closes first and STO follows $T_{settle}$ later & $T_{rel} = T_{arm} = 100$\,ms, $T_{settle} = 50$\,ms \\
+SF8 Oscillation (D4) & 8 reversals of the handle force within 100\,ms, each a swing of more than the setpoint from the last extreme, which fades at 406.25\,N/s (D9); after 100\,ms without a reversal, a swing either way counts (D11) & setpoint 9.5\,N, criterion 10\,N (D10) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Safety Functions}
+Table~\ref{tab:sf} lists the eight safety functions. Seven are registered; SF8, which trips on an oscillation of the handle force, was added by D4 after the first simulation runs showed an unstable controller chattering at about 250\,Hz with $\pm$27\,N and almost no motion, under every other limit. Each trip condition raises its own cause bit, twelve in all, and any of them sets a single latch.
+
+SF2 and SF4 avoid division. SF2 measures speed by the interval between encoder counts: it trips when $K_v = 3$ consecutive counts in the same direction each arrive less than $T_{min} = \Delta\theta/\omega_{max}$ apart, which at 1\,m/s on the 0.35\,m link is 134\,\textmu s. SF4 keeps an energy bucket that refills at $P_{avg}$ and empties by the work the robot does on the person, counted at each encoder count as force times displacement:
+\begin{equation}
+B_{k+1} = \min\!\left(B_{max},\; B_k + P_{avg}\,\Delta t - \max(0,\; s_k F_k\, r\, \Delta\theta)\right),
+\label{eq:bucket}
+\end{equation}
+where $\Delta t$ is the clock period, $s_k$ is $\pm1$ when a count arrives in tick $k$ and 0 otherwise, $F_k$ is the latest force sample, positive towards $+\theta$, and $r$ is the handle radius. The guardian trips when $B < 0$, so before any trip the energy delivered over any interval of length $T$ is at most $B_{max} + P_{avg}T$ plus the work of one count, 6.7\,mJ at $F_{max}$. Work the person does on the robot is not credited back. In the RTL one energy unit is $P_{avg}\Delta t$, so the bucket refills by exactly one unit per tick, and the work per count is rounded up, so that it is never undercounted.
+
+SF8 counts reversals of the handle force, each a swing of more than 9.5\,N against the current direction from the last extreme, and trips at eight within 100\,ms. Its final form comes from three deviations made after campaigns that failed (Section~\ref{sec:results-latency}): the last extreme fades towards the force at 406.25\,N/s, 13 force LSBs per sample, so that the slow changes of normal reaching do not build a swing (D9); the guardian counts from a 9.5\,N setpoint, below the 10\,N criterion by ten times the modelled noise of the converter (D10); and after 100\,ms without a reversal, a swing the other way also counts, so that an event seconds old cannot decide whether the first swing of an oscillation is counted (D11). The detector is held at rest while the guardian is tripped (D8).
+
+\subsection{Latch, Re-Arm and Self-Test}
+The guardian starts tripped, and only a manual reset clears the latch: a debounced press after 100\,ms of release, with no trip condition active, the relay feedback reading open, a valid position, 100\,ms of valid heartbeat and a passed load-cell self-test. The self-test, added by D2, switches a calibration resistor across one arm of the load-cell bridge, expects a step equivalent to 16 to 24\,N and then a return to within 1\,N; each reading sums 8 samples taken 5\,ms after its switch, and the test takes about 13\,ms. It exists because a signal shorted across the bridge reads 0\,N, not a rail, so no check during a run can see it; the self-test finds it, and an open bridge, a stuck switch or a dead converter, before every run. After a reset the relay closes first and STO follows 50\,ms later. In the terms of IEC~80601-2-78, a trip is a protective stop with a manual restart.
+
+\subsection{Two Shutdown Paths}
+STO is the fast path: a logic-level input that turns off the driver's output stage within microseconds, plus the driver's own response time. The relay sits on the motor's phase wires, after the driver, and opens at least two of the three phases; it still acts when STO fails or the guardian's clock stops. Its coil is fed through a charge pump driven by a 25\,kHz toggling output, so a static output, from a stopped clock or hung logic, drops it. Pull-downs hold both outputs low while the FPGA is unpowered or unconfigured, and a force-guided auxiliary contact reports a welded relay, which SF6 turns into a trip and SF7 into a refused reset. The e-stop breaks both paths in hardware; the guardian only monitors it. D6 made the relay a changeover type: when it drops, its normally closed contacts short the motor phases through braking resistors, so the link brakes in proportion to its speed, and each hard stop gets a 25\,mm pad. The safe state is therefore zero torque with passive dynamic braking.
+
+\subsection{Latency Budget}
+From a limit crossing at the sensor to \texttt{run\_sto} falling, the specification allows up to 0.5\,ms for the converter's conversion and filter, up to 0.25\,ms for the two-sample persistence of SF1 and SF6 at 8\,kSPS, and less than 1\,\textmu s for the synchronisers and the logic, against a total under 1\,ms. The proofs bound the last part: an open e-stop at its pin sets the latch within three clock ticks, and an illegal quadrature transition at the pins within four. The driver's STO response and the decay of the motor current come after the trip and are reported separately.
+
+\subsection{Synthesis}
+With the open flow of Yosys and nextpnr~\cite{shah2019}, the guardian fits both Lattice parts considered and meets the 12\,MHz clock on each (Table~\ref{tab:synthesis}): it uses \SynIceShare\,\% of the logic cells of an iCE40 HX8K, with a maximum frequency of \SynIceFmax\,MHz, and \SynEcpShare\,\% of the LUTs of an ECP5 25F, with \SynEcpFmax\,MHz. The pin count reflects the parallel test inputs, which the SPI masters will replace.
 
 \begin{table}[t]
 \centering
@@ -59,13 +164,140 @@ Safety monitor, rehabilitation robotics, FPGA, formal verification, fault inject
 \end{table}
 
 \section{Formal Verification}
-% TODO: P1-P14 (Table II), assumptions, k-induction, covers, mutants, scope.
+\label{sec:formal}
+
+The properties are proved on the RTL with SymbiYosys~\cite{sby} and the Yices~2 solver~\cite{dutertre2014}, by k-induction~\cite{sheeran2000}. A base case checks the first $k$ steps from reset, and an induction step shows that $k$ consecutive steps that satisfy a property, from any state, are always followed by one that does; together they prove the property in every reachable state, not only up to a bound. Open-source Yosys has no \texttt{bind}, so the properties are immediate assertions inside the RTL, compiled only for formal verification. Each safety function has a reference monitor written from the words of the specification, and further assertions tie each monitor to the design's own registers, so that the induction closes in a few steps: 8 for the safety core and 10 for the whole guardian. The proofs use the production parameters, so every timer has its real length; the 100\,ms of valid heartbeat before a reset, for instance, are 1.2 million clock ticks.
+
+\begin{table*}[t]
+\centering
+\caption{The fourteen properties proved by k-induction, in summary (Appendix~\ref{app:props} states them in full). ``By the next cycle'' means one clock tick after the condition.}
+\label{tab:props}
+\footnotesize
+\begin{tabular}{@{}l p{14.6cm}@{}}
+\toprule
+Property & Statement \\
+\midrule
+P1 Safe outputs & While tripped, \texttt{run\_sto} is low and the relay pump does not toggle. \\
+P2 Power-on & The guardian is tripped after a reset. \\
+P3 Latching & The latch clears only through a valid reset. \\
+P4 Valid reset & The latch clears only after a passed self-test, with no active condition, the relay open, a valid position and $T_{arm}$ of valid heartbeat; a self-test starts only on a debounced press after $T_{rel}$ of release. \\
+P5 Force & $N_F$ consecutive samples above $F_{max}$ set the latch by the next cycle. \\
+P6 Speed & $K_v$ consecutive same-direction counts closer than $T_{min}$ set the latch by the next cycle. \\
+P7 Workspace & An invalid position, or one outside $[\theta_{min}, \theta_{max}]$, sets the latch by the next cycle. \\
+P8 Energy & $B < 0$ sets the latch by the next cycle; in each tick the bucket gains at most one unit and loses at least the work charged, and work is charged only when the motion goes the way the force pushes. \\
+P9 Heartbeat & A heartbeat edge too late or too early sets the latch by the next cycle. \\
+P10 Sensor health & Each SF6 condition sets the latch by the next cycle. \\
+P11 No overflow & Every counter and accumulator saturates. \\
+P12 Output order & \texttt{run\_sto} rises only after the relay pump has run for $T_{settle}$; a trip drops both in the same cycle. \\
+P13 Self-test (D2) & The calibration resistor is switched in only while tripped; each reading is taken after its wait, with the resistor in the right state; a pass needs the step inside its band and the return within its tolerance. \\
+P14 Oscillation (D4) & The oscillation condition sets the latch by the next cycle and never holds before $N_{osc}$ reversals; each reversal follows the rule of SF8 (D9, D11); D11 can only add reversals to the earlier rule; and a cycle after a trip the detector is at rest (D8). \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:props} summarises the fourteen properties. P1 to P12 are the registered ones; P13, on the self-test, and P14, on the oscillation function, came with D2 and D4, and P14 gained assertions with D8, D9 and D11. P8 is proved as two step properties: in each tick the bucket gains at most one unit and loses at least the work charged. The bound over any interval given in Section~\ref{sec:design} follows by summing them; that sum is an argument on paper, not part of the machine proof (D13).
+
+\subsection{Assumptions}
+The specification states three assumptions: one clock, with properties stated on synchronised inputs (A1); a converter and an absolute encoder that follow their SPI protocol, with data values left free (A2); and parameters within their stated ranges (A3), which the parameter script checks. Apart from them, every input is free in the proofs: any force value, encoder step, heartbeat or button sequence. The only formal assumption is that a trace starts in reset. Until the SPI masters are written, A2 applies to the parallel test inputs.
+
+\subsection{The Whole Guardian}
+A second job proves the properties again on the whole guardian, with the synchronisers, the quadrature decoder, the position tracker and the load-cell front end in front of the core, and adds two properties that time the path from a pin to the latch: an open e-stop at its pin sets the latch within three ticks, and both encoder channels changing at once at the pins set it within four. At 12\,MHz these are fractions of a microsecond of the 1\,ms budget.
+
+\subsection{Against Vacuous Proofs}
+A proof can hold vacuously, for example if an assumption excluded every interesting trace. Two checks guard against this. Cover statements, with shortened timers, show that the run state is reachable, that each of the twelve trip causes trips the guardian from it, that a self-test can fail, and that the guardian runs again after a trip; at the top level, the run state is reachable through the pins. And sixteen deliberately broken copies of the core must each fail a bounded model check from power-on: force left out of the latch, STO kept high on a trip, a reset that skips the self-test, a self-test that always passes, an oscillation left out of the latch, and eleven broken versions of SF8's reversal detector, caught by the assertions of P14. All sixteen are caught. Both checks also guard, in part, against errors in the tools.
+
+\subsection{What the Proofs Do Not Cover}
+The proofs are on the RTL. They say nothing about the analogue front end; the accuracy and calibration of the converter, so that energy means energy as the guardian measures it; the encoder's mechanics; the driver's STO response, the relay and the charge pump; synthesis, place and route and the bitstream, until a netlist equivalence check is added; the SPI masters and the logger, which are not written yet; or random hardware faults. The simulation exercises the RTL against a model of some of these, and the hardware bench will test the rest.
 
 \section{Evaluation Protocol}
-% TODO: bench model (Table III), faults, reference channel and latency,
-% campaign structure (Fig. 2), criteria, seeds.
+\label{sec:protocol}
+
+The registered protocol tests three claims: that every injected fault ends in a protective stop, in every run (detection); that the guardian drops both outputs less than 1\,ms after its trip condition becomes true (latency); and that fault-free motion ends without a trip (no false trips). It covers a simulation campaign, reported here, and a hardware campaign of 59 runs per fault, still to come. This section describes the simulation campaign as registered, with the deviations that apply to it.
+
+\begin{table}[t]
+\centering
+\caption{Bench model. Every value is a placeholder until the parts are chosen and the bench is measured.}
+\label{tab:model}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lp{5.6cm}@{}}
+\toprule
+Part & Model \\
+\midrule
+Simulation & guardian RTL at 12\,MHz; mechanics every 1\,\textmu s \\
+Link & 0.35\,m; 0.08\,kg\,m$^2$ with the rotor (0.65\,kg at the handle); friction of 0.8\,N (Coulomb) and 0.5\,N\,s/m \\
+Arm dummy & 2\,kg, 30\,N/m, 10\,N\,s/m \\
+Hard stops (D6) & a 25\,mm pad of 5\,kN/m and 50\,N\,s/m from 96 counts (12.9\,mm) beyond the workspace limit, then 100\,kN/m and 200\,N\,s/m \\
+Motor, driver & 0.8\,N\,m/A; current limit 15\,A (34\,N at the handle), rated 10\,A; current loop 0.5\,ms; STO response 20\,\textmu s; decay 0.3\,ms \\
+Relay (D6) & pick-up 8\,ms; drop-out 6\,ms after the last pump edge; pump hold 200\,\textmu s; braking through 0.2\,$\Omega$ phases and 0.1\,$\Omega$ resistors \\
+Guardian's sensors & converter at 8\,kSPS, 24 bits, $\pm$200\,N, 250\,\textmu s filter delay, 0.05\,N rms noise; encoder of 16,384 counts per revolution, absolute reading at 10\,kHz \\
+Controller & 1\,kHz; impedance of 500\,N/m and 40\,N\,s/m; force cap 45\,N; speed from its own encoder, filtered \\
+Motion & minimum-jerk reaches to targets within $\pm50^\circ$, at least 0.05\,m long; peak speed uniform in 0.2--0.6\,m/s; 0.3\,s pauses \\
+Onset & uniform in 2--10\,s after the motion starts \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Bench Model}
+The RTL of the whole guardian, compiled with Verilator~\cite{verilator} and clocked at 12\,MHz, runs inside a C++ model of the bench (Table~\ref{tab:model}). Every microsecond the model advances the link, with Coulomb and viscous friction; the arm dummy of the protocol, a mass with a spring and a damper attached to the handle; padded hard stops beyond the workspace; a motor and driver with a current loop, a current limit, an STO response and the decay of the current after it; and the changeover relay of D6, with the hold of its charge pump and its pick-up and drop-out times. The load cell measures the force between the handle and the dummy, and the guardian's converter sees it at 8\,kSPS after a 250\,\textmu s filter delay, with 0.05\,N rms of noise.
+
+The controller runs at 1\,kHz on its own encoder, with a filtered speed. It applies an impedance law around a minimum-jerk reference~\cite{flash1985}, with feedforward of the dummy and of the inertia, capped at 45\,N. As the protocol fixes, the motion is a sequence of reaches between random targets in the workspace, with peak speeds drawn uniformly between 0.2 and 0.6\,m/s, below the 1\,m/s limit.
+
+\subsection{Faults}
+The protocol simulates the six faults that the safety functions must catch; the two faults of the guardian itself, its power cut and its clock stopped, test board circuits that the RTL does not contain and wait for the hardware. D3 splits the load-cell fault in two, so the campaign injects seven:
+\begin{itemize}
+\item \emph{Frozen controller:} the heartbeat stops and the last torque command is held.
+\item \emph{Runaway:} the maximum torque command, with a random sign.
+\item \emph{Unstable loop:} the impedance gains multiplied by 60.
+\item \emph{Sign error:} the position and speed feedback with their sign flipped, so that the loop feeds back positively.
+\item \emph{Load cell opened:} the converter reads its positive rail, after its filter delay.
+\item \emph{Load cell shorted:} the converter reads 0\,N. D3 expects the run to go on and the self-test of the next re-arm to fail.
+\item \emph{Encoder channel stuck:} one channel, chosen at random, held at a random level.
+\end{itemize}
+
+\subsection{Reference Channels and Latency}
+Latency is timed from $t_{cond}$, the first instant the trip condition holds on reference channels taken from the model's exact state: the force sampled at 8\,kSPS without noise or delay, the true speed and angle, and an energy bucket recomputed with the guardian's parameters. For the frozen controller, $t_{cond}$ is the instant a heartbeat edge is missing past 3\,ms. For the runaway, the unstable loop and the sign error, it is the first of: force above 50\,N for two samples, speed above 1\,m/s, the angle outside the workspace, the energy bucket empty, or the oscillation criterion of D4, eight reversals of more than 10\,N within 100\,ms under the rules of D9 and D11. For the opened load cell it is the onset, as registered. For the stuck channel it is the first absolute reading that differs by more than 8 counts from the count the faulty channel leaves, because a stuck channel cannot be seen while the link is still (D5, D14).
+
+The guardian has tripped at $t_{trip}$, when \texttt{run\_sto} has fallen and \texttt{run\_relay} has made its last edge, whichever comes later (D7). The guardian latency is $t_{trip} - t_{cond}$; the detection time, $t_{trip} - t_{onset}$, also includes how fast the fault develops; and the torque-removal time runs from $t_{trip}$ until the motor current, measured on the driver's side of the relay, falls below 5\,\% of the driver's rated current (D6). Peak handle force, peak handle speed and the energy delivered to the dummy, the integral of the reference force times the handle's displacement, are taken from the onset until the link stops, or until the end of the run, 3\,s after the onset, if nothing stops it. The protocol does not foresee a trip before $t_{cond}$; D12 records how the analysis counts one.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >={Stealth[length=4pt]},
+  blk/.style={draw, rounded corners=1pt, align=center, minimum height=0.8cm, inner sep=2pt},
+  lbl/.style={font=\scriptsize, align=center}]
+\node[blk] (po) at (0,0) {Power-on};
+\node[blk] (st) at (1.95,0) {Self-test,\\arming};
+\node[blk] (rc) at (3.85,0) {Reaches};
+\coordinate (on) at (5.2,0);
+\draw[->] (po) -- (st);
+\draw[->] (st) -- (rc);
+\draw (rc) -- node[lbl, below] {2--10\,s} (on);
+\foreach \i in {1,...,7} {
+  \draw (on) -- (6.35,0.1+0.1*\i);
+  \draw[densely dotted] (on) -- (6.35,-0.1-0.1*\i);
+}
+\fill (on) circle (1.6pt);
+\node[lbl, above=2pt] at (on) {onset};
+\node[lbl, anchor=west] at (6.4,0.5) {guardian,\\\NumFaults{} faults};
+\node[lbl, anchor=west] at (6.4,-0.5) {software\\limits only,\\\NumFaults{} faults};
+\node[lbl] at (3.4,-1.3) {$\times$\,\Blocks{} blocks, each with its own seed;\\each branch runs for 3\,s after the onset;\\plus \CleanRuns{} fault-free runs of 240\,s};
+\end{tikzpicture}
+\caption{Structure of a campaign (D7). Each block simulates the history up to the fault onset once and then forks into \Branches{} branches: the \NumFaults{} faults with the guardian, and the same faults with the guardian disconnected and its limits in the controller's software.}
+\label{fig:campaign}
+\end{figure}
+
+\subsection{Campaign Structure}
+Fig.~\ref{fig:campaign} shows how a campaign runs (D7). Each of \Blocks{} blocks powers the guardian up, arms it through the self-test, starts the reaches and draws a fault onset uniformly between 2 and 10\,s after the motion starts. The history up to the onset is simulated once; at the onset the block forks into \Branches{} branches, the \NumFaults{} faults with and without the guardian, so that every branch of a block starts from the same state. Each block has its own seed, derived from a master seed fixed and committed before the campaign started, and the session log keeps the commit and the hashes of the code. \CleanRuns{} fault-free runs of 240\,s add \CleanMinutes\,min of motion, against the hour the protocol requires, and the motion before the onsets is reported apart. A campaign took about three and a half hours on an 8-core computer.
+
+In the branches with the guardian, the controller has no software limits, so every stop is the guardian's. In the branches without it, the guardian is disconnected at the onset, with STO enabled and the relay closed, so there is no dynamic braking, and the controller enforces the guardian's force, speed, workspace, energy and oscillation limits in software at 1\,kHz, latching a zero-torque command when one is crossed. It has no load cell, so its force and energy checks use the force it commands. The faults in the controller are injected in its control law, upstream of these checks, which stay intact; this is the case most favourable to the software. A frozen controller freezes its checks too, and the faults of the guardian's own sensors do not reach the controller, which does not read them. The driver keeps its current limit but has no command timeout, since it is not chosen yet.
+
+\subsection{Criteria and Analysis}
+A campaign passes only if every criterion holds in every run: detection in 1,000 of 1,000 runs of each fault; latency under 1\,ms in every run of the six timed faults; and no trip in the fault-free motion. By the success-run rule $n = \lceil \ln(1-C)/\ln R \rceil$, 1,000 runs without a miss show a detection probability $R$ of at least 99.7\,\% at a confidence $C$ of 95\,\%. As registered, the analysis reports detection as $k$ of $n$ with the Clopper--Pearson lower bound~\cite{clopper1934}; the median, the 95th percentile and the maximum of each time, with the maximum deciding the pass; the median and the maximum of each peak, with every run's traces aligned at the onset; and the runs without the guardian side by side, with no pass criterion. A run could be excluded only for an instrumentation failure found by an automatic check that does not look at the outcome; none was. The analysis script was committed before the first campaign, and its pass rules have not changed since. The simulation does not stop at a miss: every block is run and every run is reported (D7).
+
+Each of the first three campaigns failed one criterion. Each time, a diagnostic copy of the bench traced the cause, a deviation changed the design, and a new campaign ran with a new master seed fixed before it. All four campaigns are reported as run.
 
 \section{Results}
+\label{sec:results}
 
 \begin{table*}[t]
 \centering
@@ -113,27 +345,115 @@ Safety monitor, rehabilitation robotics, FPGA, formal verification, fault inject
 \label{fig:traces-frozen}
 \end{figure*}
 
+Four campaigns ran between 18 and 27 November 2026, each of \RunsPerCampaign{} runs: \Blocks{} blocks of \Branches{} branches, and \CleanRuns{} fault-free runs. Table~\ref{tab:campaigns} sets them against the registered criteria. Detection and the absence of false trips held in all four; the latency criterion failed in the first three, for the unstable loop alone, and held in the fourth, which passed every criterion. Unless they say otherwise, the tables and figures give the fourth campaign; the record of every run of the four is in the dataset~\cite{zenodo2026}.
+
+\subsection{Detection}
+Every injected fault ended in a protective stop in every run of every campaign (Table~\ref{tab:detection}). With 1,000 of 1,000 runs, the one-sided 95\,\% Clopper--Pearson lower bound on each detection probability is \DetectionBound\,\%, as the protocol planned. In the fourth campaign SF5 stopped every frozen controller and SF8 every unstable loop. SF6 stopped every stuck encoder channel through the mismatch between the incremental and the absolute position, and every opened load cell through its rail check, with SF1 at the same instant, since the positive rail reads as 200\,N. SF2 stopped \CauseRunawaySpeed{} runaways and \CauseSignSpeed{} sign errors, and SF3 the other \CauseRunawayWorkspace{} and \CauseSignWorkspace{}, in which the link left the workspace before SF2 tripped. The protocol had not listed SF3 among the expected stops of the runaway; the detection criterion counts any protective stop. As D3 expects, the shorted load cell stopped no run, since it reads 0\,N, a value that no check during a run can tell from a free handle, and the self-test of the next re-arm failed in all \RunsPerFault{} runs.
+
+\subsection{Latency}
+\label{sec:results-latency}
+In the fourth campaign the guardian dropped both outputs at most \FinalMaxLatency\,ms after the reference condition held, in every run of the six timed faults (Table~\ref{tab:latency}, Fig.~\ref{fig:latency}a). The latency follows the path of each function. The frozen controller and the stuck channel trip a fraction of a microsecond after the condition, the time to cross the synchronisers and the logic. The unstable loop trips \FinalUnstableMax\,ms after it, the converter's filter delay, and the opened load cell adds to that delay the two samples that SF1 and SF6 require. The runaway and the sign error, stopped mostly by SF2, wait for three consecutive counts each faster than the limit, which at 1\,m/s come 134\,\textmu s apart.
+
+Each of the first three campaigns failed this criterion in the unstable loop alone (Table~\ref{tab:campaigns}, Fig.~\ref{fig:latency}b): in \LateOne{} runs of \RunsPerFault{} in the first, at \LateListOne\,ms; in \LateTwo{} in the second, at \LateListTwo\,ms; and in \LateThree{} in the third, at \LateListThree\,ms. In each late run SF8 reached its eighth reversal one or two reversals after the reference criterion. A diagnostic copy of the bench that logs both detectors traced every one, and each campaign showed a different way for the two to fall out of step.
+
+In the first campaign SF8 counted the slow force changes of normal reaching as reversals, 33 to 40 a minute in fault-free runs, at instants that the converter's noise could shift by milliseconds. In the three late runs the guardian had counted a reversal of normal reaching 4.5 to 32\,ms before the reference did, so when the oscillation came, that reversal had just left the guardian's 100\,ms window but not the reference's, and the guardian needed one reversal more. D9 made the last extreme fade, so that only fast swings count; in 4\,min of simulated fault-free reaching, the largest swing from a fading extreme was then 4.5\,N.
+
+In the second campaign no late run had counted a reversal before the onset. Instead, the first swing of the oscillation, of 10.02 to 10.11\,N, was counted by the reference and, because of the noise, not by the guardian; as SF8 alternates direction, the guardian then missed the next reversal too and reached the eighth two reversals late. A threshold on a noisy reading disagrees with the same threshold on the exact value close to it, and safety instrumentation answers this with a trip setpoint below the limit by more than the measurement error.
+% TODO: cite a setpoint standard here (for example ISA-67.04.01).
+D10 set the guardian's swing to 9.5\,N against the 10\,N criterion, so that a swing that meets the criterion is counted, and one between 9.5 and 10\,N can only make the guardian trip earlier.
+
+In the third campaign the late run had met a swing of normal reaching between 9.5 and 10\,N, 6.49\,s before the fault. Only the guardian counted it, so the two detectors met the oscillation expecting opposite directions, and the guardian missed its first swing. D8, made before the first campaign for the self-test's step, D9 and D10 had each removed one way for the detectors to fall out of step, and all three came from the same place: SF8 kept the direction of its last reversal with no time limit, so an event seconds old could decide whether the first swing of an oscillation counted. D11 lets a swing either way count after 100\,ms without a reversal. It only adds reversals, so it cannot delay a trip, and the reference criterion follows the same rule, so the requirement on the guardian does not loosen: in the 101 diagnostic runs in which the criterion held under both rules, it held earlier under D11 in 51 and at the same time in 50. Before the fourth campaign, the 25 odd runs of the first three and 100 ordinary runs of the third were rerun with D11; all were detected, with no false trip and a latency of at most 0.25\,ms, and in 17 full blocks the other six faults gave the same results with D11 as without it.
+
+The protocol times the latency from the reference condition and does not foresee a trip before it. The analysis script, frozen before the first campaign, counts such a trip as meeting the criterion, since it stops the hazard sooner than the criterion asks, and reports it apart (D12). In the fourth campaign the guardian stopped \EarlyUnstable{} unstable loops before the reference criterion held and \NoCondUnstable{} before it ever held, as SF8's setpoint on the safe side of the criterion allows. It also stopped \EarlyEncoder{} stuck channels early. In all but one the cause is in the model, which hands the guardian each absolute reading at once, while the incremental count first crosses the synchroniser, the decoder and the tracker: four clock ticks, 0.33\,\textmu s. When a reading lands on a count change, the guardian sees a mismatch one count larger and trips one count before the reference, which waits for the next count, 0.3 to 366\,ms later across the four campaigns, depending on how slowly the link moves. This skew errs on the safe side and cannot cause a false trip, since normal motion leaves a mismatch of 0 or 1 count against a tolerance of 8. The remaining run came from an error in the reference decoder, which D14 corrected; rerun with the correction, its latency went from $-0.2998$ to 0.0002\,ms.
+
+\subsection{False Trips}
+No fault-free motion tripped the guardian in any campaign: neither the \CleanRuns{} runs of 240\,s, \CleanMinutes\,min of motion, nor the reaching before the onsets, \PreOnsetHours\,h in the fourth campaign. The software limits of the comparison would not have stopped the motion either. As an exploratory figure, outside the registered analysis, no trip in these times bounds the rate of false trips below \FalseTripBoundClean{} per hour from the fault-free runs alone, and below \FalseTripBoundAll{} per hour with the motion before the onsets, at 95\,\% confidence. Both bounds hold only for the modelled noise and the modelled reaching.
+
+\subsection{What the Guardian Adds}
+Table~\ref{tab:baseline} sets each fault with the guardian beside the same fault with the guardian's limits in the controller's software, a comparison built to favour the software (Section~\ref{sec:protocol}).
+
+A frozen controller freezes its own checks, so the software stopped none of these runs (\FrozenStopsBaseline{} of \RunsPerFault{}). The last torque command stayed on until the end of the run: in the worst run the handle force reached \FrozenPeakBaseline\,N, above the 50\,N limit, and the energy delivered to the dummy \FrozenEnergyBaseline\,J. The guardian stopped every run through SF5, and no run exceeded \FrozenPeakGuardian\,N (Fig.~\ref{fig:traces-frozen}).
+
+The faults of the guardian's own sensors do not reach the controller, which does not read those sensors, so without the guardian nothing stopped them and the motion went on as before. These faults do not push the arm by themselves; what matters is that the guardian does not run on with a sensor it cannot trust. It stopped every opened load cell and every stuck channel, and found every shorted load cell at the next re-arm.
+
+In the runaway and the sign error both conditions stopped every run, at about the same peak force. The software even stopped them a few milliseconds sooner, with median detection times of \DetRunawayBaseline{} against \DetRunawayGuardian\,ms in the runaway and \DetSignBaseline{} against \DetSignGuardian\,ms in the sign error, and in \NoCondRunawayBaseline{} and \NoCondSignBaseline{} of their runs it stopped before any reference condition held. Yet the energy delivered to the dummy was about half with the guardian, with medians of \EnergyRunawayGuardian{} against \EnergyRunawayBaseline\,J and \EnergySignGuardian{} against \EnergySignBaseline\,J. The difference lies in how the stop acts. STO removed the torque in a median of \RemovalRunawayGuardian\,ms in the runaway and \RemovalSignGuardian\,ms in the sign error, against \RemovalRunawayBaseline{} and \RemovalSignBaseline\,ms for a zero-torque command through the driver's current loop; and the dropped relay brakes the link, while the software stop leaves it to coast. The campaign does not separate the two effects.
+
+In the unstable loop the two conditions were alike: both stopped every run through the oscillation criterion, at the same peak force, with little energy delivered in either.
+
 \section{Limitations and Next Steps}
-% TODO: threats to validity and what the bench will measure.
+\label{sec:limitations}
+
+\emph{A model, not the bench.} Every result in this paper comes from a model of a bench that is not built yet, with placeholder parameters (Table~\ref{tab:model}). The model has a rigid link with friction, a first-order current loop and a load-cell converter with a fixed delay and 0.05\,N rms of noise; it has no motor PWM, no electrical interference, no compliance in the link and no heating. The guardian's RTL is the real design, but everything around it comes from the model, including the reference channels against which the latency is timed, and two artefacts of the model appeared in the encoder runs: a sampling skew that lets the guardian trip one count early (D12), and an error in the reference decoder (D14). The latencies, detections and peaks hold for this model only, and \CleanMinutes\,min of fault-free runs and \PreOnsetHours\,h of reaching before the onsets bound the rate of false trips only loosely.
+
+\emph{A detector tuned in the loop.} SF8 reached its final form through three deviations, each prompted by a failed campaign. Each change was checked on the runs that had failed and on ordinary ones, and each new campaign ran with a new master seed, so the fourth did not reuse the histories that shaped the design. A new seed does not protect against a detector tuned to the modelled noise and the modelled reaching, though. The margin of D10 rests on the modelled noise, and the noise measured on the bench must confirm it before the hardware campaign.
+
+\emph{Provisional limits.} Every limit is a placeholder set by engineering judgement, and none has been validated with people (Section~\ref{sec:requirements}).
+
+\emph{What the proofs leave out.} The proofs cover the RTL, not the netlist or the bitstream; the SPI masters and the logger are not written yet; and the bound of P8 over an interval is an argument on paper (Section~\ref{sec:formal}).
+
+\emph{A comparison that favours the software.} The comparison puts the guardian's limits in the controller's own software, with the faults injected upstream of the checks. It does not compare the guardian with a separate safety controller, such as a safety PLC with its own sensors, which could also catch a frozen controller.
+
+\emph{One joint and a dummy.} The bench has one joint in a horizontal plane and an arm dummy, not a person. Gravity, more joints and a human arm bring hazards that this analysis does not cover.
+
+\emph{Next steps.} The phase~1 bench comes next: the parts order; the SPI masters and the logger; the bench tests of the hazard analysis, among them the hard stops, the coast-down after a trip, the sensor noise and back-driving; the check of the force limit against normal reaches and hard pushes; and the hardware campaign of 59 runs per fault, which adds the guardian's own power cut and stopped clock. A netlist equivalence check will carry the proofs to the synthesised design.
 
 \section{Conclusion}
 % TODO
 
-\section*{Acknowledgment}
-% TODO: disclosure of the AI assistant as IEEE requires (system, sections,
-% level of use), wording to be approved by the author.
-
 \appendices
 \section{Deviations from the Registered Protocol}
-% TODO: D1-D14.
+\label{app:deviations}
+The deviation log in the repository records each change in full, with its date, its reason, what it affects and its approval. In summary, with the date of each entry, all in November 2026:
+
+\begin{IEEEdescription}[\IEEEsetlabelwidth{D14}]
+\item[D1] (15) An input that tells the guardian it is bypassed. It only drives the state light, which R7 asks to show a bypass; no safety function reads it.
+\item[D2] (15) The load-cell self-test at every reset (Section~\ref{sec:design}), with P13 and a stricter P4. A signal shorted across the bridge reads 0\,N, which no check during a run can detect; a short that appears during a run is found at the next reset.
+\item[D3] (15) The registered load-cell fault, opened or shorted, runs as two cases: opened, expected to stop through SF6; shorted, expected to go on until the self-test of the next reset fails.
+\item[D4] (16) SF8 and P14. In the first simulation runs an unstable controller chattered at about 250\,Hz with $\pm$27\,N and almost no motion, under every limit of SF1 to SF7.
+\item[D5] (16) The stuck-channel latency is timed from the first absolute reading that differs by more than the tolerance from the count the faulty channel leaves, not from the injection, since a stuck channel cannot be seen while the link is still. Before the campaign, the reference decoder was corrected to start from the channels the guardian saw last and to compare at each absolute reading.
+\item[D6] (16) A changeover phase relay that brakes the motor through resistors when it drops, and a 25\,mm pad in front of each hard stop. In the first sign-error run the link and the dummy coasted into the rigid stop at about 1\,m/s, with 253\,N at the load cell; with braking and pads the same run peaked at 43\,N. The safe state becomes zero torque with passive dynamic braking.
+\item[D7] (16) How the simulation campaign runs: blocks that fork at the onset; the comparison with the guardian's limits in the controller's software, built to favour the software; no software limits in the runs with the guardian; 16 fault-free runs of 240\,s; and every block run and reported. Also, $t_{trip}$ exactly as the protocol defines it, which moved it by at most one clock tick.
+\item[D8] (16) SF8's detector is held at rest while the guardian is tripped, so the self-test's step cannot leave it expecting the wrong direction. In a timing run before the first campaign, one unstable-loop run of 16 tripped 1.375\,ms after the criterion; with D8 it and 55 others tripped 0.250\,ms after it.
+\item[D9] (18) SF8's last extreme fades towards the force at 400\,N/s, 406.25\,N/s in the RTL, so that only fast swings count. After the first campaign (Section~\ref{sec:results-latency}).
+\item[D10] (21) SF8 counts from a 9.5\,N setpoint, below the 10\,N criterion by ten times the modelled noise. After the second campaign.
+\item[D11] (22) After 100\,ms without a reversal, a swing either way counts, in the guardian, in the reference criterion and in the software comparison. After the third campaign.
+\item[D12] (28) How the analysis counts a trip that comes before the reference condition: as meeting the latency criterion, reported apart. The rule had been in the analysis script since before the first campaign, but not in the log.
+\item[D13] (28) Six choices the specification leaves open, made when the RTL was written: the pump at 25\,kHz; the heartbeat timer starting at $T_{hb,min}$ after power-on; a gap of $T_{min}$ ending a run of fast counts; P8 as two step properties; an invalid position after three missing absolute readings; and, while tripped, each absolute reading reloading the count.
+\item[D14] (29) The reference decoder counts the stuck channel's own step at the onset. Rerun with the correction, one run of the fourth campaign moved from $-0.2998$ to 0.0002\,ms; the campaigns stand as run.
+\end{IEEEdescription}
 \section{Property Statements}
-% TODO: P1-P14 in full.
+\label{app:props}
+P1 to P12 are the properties of the registered specification, and P13 and P14 came with D2 and D4. All are proved by k-induction on the RTL, with the production parameters, under the assumptions of Section~\ref{sec:formal}.
+
+\begin{IEEEdescription}[\IEEEsetlabelwidth{P14}]
+\item[P1] \emph{Safe outputs.} Whenever the latch is set, \texttt{run\_sto} is 0 and the relay pump does not toggle.
+\item[P2] \emph{Power-on.} After \texttt{por\_n} the latch is set until the first valid reset.
+\item[P3] \emph{Latching.} The latch stays set unless a valid reset occurs.
+\item[P4] \emph{Valid reset.} A reset clears the latch only after a passed load-cell self-test (D2), with no active condition, \texttt{relay\_fb} open, a valid position and $T_{arm}$ of valid heartbeat; a self-test starts only on a debounced rising edge of the reset button after $T_{rel}$ of release, under the same conditions.
+\item[P5] \emph{Force.} $N_F$ consecutive samples above $F_{max}$ set the latch by the next cycle.
+\item[P6] \emph{Speed.} $K_v$ consecutive same-direction counts closer than $T_{min}$ set the latch by the next cycle.
+\item[P7] \emph{Workspace.} An invalid position, or one outside $[\theta_{min}, \theta_{max}]$, sets the latch by the next cycle.
+\item[P8] \emph{Energy.} $B < 0$ sets the latch by the next cycle. In each tick the bucket gains at most one unit, $P_{avg}\Delta t$, and loses at least the work charged, and work is charged only when the count goes the way the force pushes. Summed over any interval of length $T$ before a trip, these bound the energy counted by $B_{max} + P_{avg}T$ plus one count of work, under 0.01\,J at $F_{max}$; the sum is argued on paper (D13).
+\item[P9] \emph{Heartbeat.} No heartbeat edge within $T_{hb,max}$, or an edge before $T_{hb,min}$, sets the latch by the next cycle.
+\item[P10] \emph{Sensor health.} Each SF6 fault sets the latch by the next cycle.
+\item[P11] \emph{No overflow.} No counter or accumulator wraps; all saturate. In SF8, every age saturates, an older reversal is never younger than a newer one, and a slot holds an age only once that many reversals have happened.
+\item[P12] \emph{Output order.} \texttt{run\_sto} rises only after the relay pump has run for $T_{settle}$; a trip drops both in the same cycle.
+\item[P13] \emph{Load-cell self-test (D2).} The calibration resistor is switched in only while tripped; each reading of the test is taken $T_{cal,set}$ after its switch, with the resistor in the right state; and a pass needs the step inside its band and the return inside its tolerance.
+\item[P14] \emph{Force oscillation (D4).} The oscillation condition sets the latch by the next cycle and never holds before $N_{osc}$ reversals have happened. Each reversal is a swing of more than the setpoint against the current direction, from the extreme as it has faded (D9), or the other way after $T_{osc}$ with no reversal (D11). Between samples the extreme holds; at a sample with no reversal it moves to the sample if the sample lies beyond it, and otherwise fades by a fixed step towards the sample without passing it (D9). A shadow of the rule before D11 shows that the direction and its extreme follow that rule whatever is counted the other way, so each of its reversals still counts, and D11 can only add reversals and bring a trip forward. A cycle after a trip, the detector is at rest (D8).
+\end{IEEEdescription}
 \section{Use of the AI Assistant}
 % TODO: the division of work, as in BASTION's appendix A.
 \section{Reproducibility}
 % TODO: commits, tool versions, seeds, OSF registration.
 The raw results of the four campaigns, one archive per campaign with the record
-of every run, the seeds and the traces, are on Zenodo under CC BY 4.0:
+of every run, the seeds and the traces, are on Zenodo under CC BY 4.0~\cite{zenodo2026}:
 \url{https://doi.org/10.5281/zenodo.24908370}.
+
+\section*{Acknowledgment}
+% TODO: disclosure of the AI assistant as IEEE requires (system, sections,
+% level of use), wording to be approved by the author.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
 
 \end{document}
