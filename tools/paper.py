@@ -6,8 +6,8 @@
     paper.py [RESULTS_DIR] [OUT_DIR]
 
 Reads the four campaigns' runs.csv (written by sim/campaign.py) through the
-frozen analysis in tools/analyze.py and writes, into OUT_DIR (default
-paper/generated):
+frozen analysis in tools/analyze.py, and the logs of the SF8 diagnostic in
+RESULTS_DIR/diag-d10, and writes, into OUT_DIR (default paper/generated):
 
   numbers.tex             one macro per number quoted in the text
   tab_campaigns.tex       the four campaigns against the criteria
@@ -18,11 +18,14 @@ paper/generated):
   fig_latency.pdf         latency per timed fault in the fourth campaign,
                           and the unstable loop in all four campaigns
   fig_traces_<fault>.pdf  every run's traces aligned at the onset
+  fig_sf8.pdf             SF8 in the third campaign's late unstable-loop run,
+                          from the diagnostic copy of the bench
 
 Nothing here changes the analysis: it formats what analyze.py computes. The
 one addition is the false-trip rate bound, which is exploratory (it is not
 in the registered protocol) and is labelled so in the text.
 """
+import csv
 import json
 import math
 import sys
@@ -47,6 +50,7 @@ ZERO_EVENT_UPPER = -math.log(1 - A.CONF)
 WHITE, INK, INK2, MUTED, GRID, AXIS = "#ffffff", A.INK, A.INK2, A.MUTED, A.GRID, A.AXIS
 COLOR = A.COLOR
 COL_W, PAGE_W = 3.5, 7.16          # IEEE column and page widths (in)
+DIAG = "diag-d10"                  # SF8 diagnostic run on the third campaign's code
 
 
 def fmt(x, nd):
@@ -378,12 +382,124 @@ def fig_traces(plt, LineCollection, d, rows, fault, path):
     plt.close(fig)
 
 
+def sf8_late_run(d):
+    """The third campaign's late unstable-loop run, as the diagnostic copy of
+    the bench (D10's code) reproduced it. ev/ holds, for 115 runs, the
+    reversals each detector counted from the start of the motion; run497.csv
+    holds every sample of both detectors from 0.2 s before the onset in the
+    late run. Rows: R (reference) or G (guardian), time (s), force (N),
+    direction before the sample (1 rising), extreme (N), reversal (1), and
+    whether the oscillation condition held."""
+    late = []
+    for out in sorted((d / "ev").glob("*.out")):
+        for p in csv.reader(out.read_text().splitlines()):
+            if (len(p) > 9 and p[0] == "guardian" and p[1] == "unstable"
+                    and float(p[9]) >= A.LATENCY_LIMIT_MS):
+                late.append((out, float(p[4]), float(p[7]), float(p[8])))
+    assert len(late) == 1, f"{d}/ev: expected one late run, found {len(late)}"
+    out, onset, t_cond, t_trip = late[0]
+    with open(out.with_suffix(".csv"), newline="") as f:
+        pre = [r for r in csv.reader(f) if r[0] in ("R", "G") and float(r[1]) < onset]
+    with open(d / "run497.csv", newline="") as f:
+        full = [r for r in csv.reader(f) if r[0] in ("R", "G")]
+    assert abs(float(full[0][1]) - (onset - 0.2)) < 2e-4, "run497.csv is not the late run"
+    # The reversal that only the guardian counted: no reference reversal within 10 ms
+    only = [r for r in pre if r[0] == "G" and not any(
+        q[0] == "R" and abs(float(q[1]) - float(r[1])) < 0.01 for q in pre)]
+    assert len(only) == 1, f"expected one reversal counted by the guardian alone, found {len(only)}"
+    return {"onset": onset, "t_cond": t_cond, "t_trip": t_trip, "pre": pre,
+            "R": [r for r in full if r[0] == "R"], "G": [r for r in full if r[0] == "G"],
+            "only_t": float(only[0][1]) - onset,
+            "only_swing": abs(float(only[0][2]) - float(only[0][4])),
+            "only_before": onset - float(only[0][1])}
+
+
+def fig_sf8(plt, L, path):
+    """(a) The direction of the last swing each detector counted, around the
+    only reversals before the onset; (b) the oscillation, with the reversals
+    each detector counted, numbered, the reference condition and the trip."""
+    onset = L["onset"]
+    fig, (a, b) = plt.subplots(2, 1, figsize=(COL_W, 3.6), gridspec_kw={"height_ratios": [1, 2]})
+    pre = L["pre"]
+    t0 = min(float(r[1]) for r in pre) - onset - 0.02
+    t1 = max(float(r[1]) for r in pre) - onset + 0.06
+    a.axvline(L["only_t"], color=GRID, linewidth=3, zorder=0)
+    for kind, name, color, y0, dy in (("R", "Reference", INK, 1.0, 0.45),
+                                      ("G", "Guardian", COLOR["guardian"], 0.0, -0.45)):
+        ev = [r for r in pre if r[0] == kind]
+        s = 1 if ev[0][3] == "1" else -1
+        ts, ss = [t0], [s]
+        for r in ev:
+            s = -s
+            ts.append(float(r[1]) - onset)
+            ss.append(s)
+            swing = abs(float(r[2]) - float(r[4]))
+            a.text(ts[-1] + 0.002, y0 + dy, f"{swing:.2f} N", fontsize=6, color=color, va="center")
+        ts.append(t1)
+        ss.append(s)
+        a.step(ts, y0 + 0.25 * np.array(ss), where="post", color=color, linewidth=1.0)
+        a.text(t1 - 0.002, y0 + 0.25 * s + 0.06, "rising" if s > 0 else "falling", fontsize=6,
+               color=color, va="bottom", ha="right")
+    a.text(L["only_t"] + 0.002, 1.45, "not counted", fontsize=6, color=MUTED, va="center")
+    a.set_yticks([1.0, 0.0], ["Reference", "Guardian"])
+    a.set_ylim(-0.75, 1.75)
+    a.set_xlim(t0, t1)
+    a.set_xlabel("Time since the onset (s)")
+    a.set_title("(a)", loc="left")
+    axis(a)
+
+    R, G = L["R"], L["G"]
+    tr = (np.array([float(r[1]) for r in R]) - onset) * 1e3
+    fr = np.array([float(r[2]) for r in R])
+    tg = (np.array([float(r[1]) for r in G]) - onset) * 1e3
+    fg = np.array([float(r[2]) for r in G])
+    rev_r = tr[np.array([r[5] == "1" for r in R])]
+    rev_g = tg[np.array([r[5] == "1" for r in G])]
+    tc, tt = (L["t_cond"] - onset) * 1e3, (L["t_trip"] - onset) * 1e3
+    x0, x1 = rev_r[0] - 8.5, tt + 2.5
+    kr, kg = (tr >= x0) & (tr <= x1), (tg >= x0) & (tg <= x1)
+    b.plot(tr[kr], fr[kr], color=INK, linewidth=0.8, label="Exact force (reference)")
+    b.plot(tg[kg], fg[kg], color=COLOR["guardian"], linewidth=0.8, label="Guardian's reading")
+    top = float(np.abs(fr[kr]).max())
+    for ys, ts, color, name in ((1.62 * top, rev_r, INK, "Reference"),
+                                (1.28 * top, rev_g, COLOR["guardian"], "Guardian")):
+        ts = ts[ts <= tt + 1e-6]          # up to the trip
+        b.plot(ts, np.full(len(ts), ys), linestyle="none", marker="|", markersize=6, color=color)
+        for i, t in enumerate(ts, 1):
+            b.text(t, ys + 0.07 * top, str(i), fontsize=5.5, color=color, ha="center", va="bottom")
+        b.text(x0 + 0.3, ys, name, fontsize=6, color=color, va="center")
+    y = -1.32 * top
+    b.vlines(tc, y, 1.12 * top, color=INK, linewidth=0.7, linestyle=(0, (4, 3)))
+    b.vlines(tt, y, 1.12 * top, color=COLOR["guardian"], linewidth=0.8)
+    b.annotate("", xy=(tt, y), xytext=(tc, y), arrowprops={"arrowstyle": "<->", "color": MUTED,
+               "linewidth": 0.6, "shrinkA": 0, "shrinkB": 0})
+    b.text(tc - 0.3, y, "criterion", fontsize=6, color=INK, ha="right", va="center")
+    b.text(tt + 0.3, y, "trip", fontsize=6, color=COLOR["guardian"], ha="left", va="center")
+    b.text((tc + tt) / 2, y - 0.08 * top, f"{tt - tc:.2f} ms", fontsize=6, color=MUTED,
+           ha="center", va="top")
+    step = 10 if top < 40 else 20
+    b.set_yticks(np.arange(-step * (top // step), top + 1e-9, step))
+    b.set_xlim(x0, x1)
+    b.set_ylim(-1.62 * top, 1.9 * top)
+    b.set_xlabel("Time since the onset (ms)")
+    b.set_ylabel("Handle force (N)")
+    b.set_title("(b)", loc="left")
+    b.legend(loc="lower left", frameon=False, fontsize=6, handlelength=1.5)
+    axis(b)
+    fig.tight_layout()
+    fig.savefig(path, facecolor=WHITE, metadata={"CreationDate": None})
+    plt.close(fig)
+
+
 def main():
     results = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "results"
     out = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "paper" / "generated"
     out.mkdir(parents=True, exist_ok=True)
     C = {word: load_campaign(results / folder) for _, folder, word, _ in CAMPAIGNS}
     numbers = macros(C)
+    late = sf8_late_run(results / DIAG)
+    numbers["DiagOnlySwing"] = fmt(late["only_swing"], 2)
+    numbers["DiagOnlyBefore"] = fmt(late["only_before"], 2)
     tab_campaigns(C, out / "tab_campaigns.tex")
     tab_detection(C, out / "tab_detection.tex")
     tab_latency(C, out / "tab_latency.tex")
@@ -402,6 +518,7 @@ def main():
     final_dir = results / dict((w, f) for _, f, w, _ in CAMPAIGNS)[FINAL]
     for f in C[FINAL]["faults"]:
         fig_traces(plt, LineCollection, final_dir, C[FINAL]["rows"], f, out / f"fig_traces_{f}.pdf")
+    fig_sf8(plt, late, out / "fig_sf8.pdf")
     print(f"wrote numbers, tables and figures to {out}/")
 
 
