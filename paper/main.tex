@@ -34,15 +34,39 @@ Rehabilitation robots usually enforce their safety limits in the same software t
 Safety monitor, rehabilitation robotics, FPGA, formal verification, fault injection, preregistration.
 \end{IEEEkeywords}
 
-% Drafting plan: sections 3 to 7 from 7 December, introduction, related work
-% and discussion on 12 December (plan approved on 6 December 2026).
-
 \section{Introduction}
-% TODO: problem, gap, the four contributions, map of the paper.
+\label{sec:intro}
+
+A rehabilitation robot exchanges force with the limb it guides, assists or resists, so its safety rests on limits: on the force it applies, on the speed and range of the motion it imposes, and on the energy it can deliver. These limits are usually enforced in the same software that controls the robot. That software is complex and changes often, since therapies need frequent updates of their sensors and control algorithms~\cite{vicentini2014}, and a controller that freezes or computes a wrong command can disable the protection it hosts.
+
+This paper takes the other path: a monitor outside the controller, which we call the guardian. It reads its own load cell and encoder, runs on its own clock and removes motor torque through two paths, Safe Torque Off (STO) and a relay on the motor's phase wires; it can stop the robot but never move it. We build it on an FPGA for two reasons. Its logic is small and runs no software, so its safety properties can be proved on the circuit's own description rather than on a model of it. And it acts within a few clock cycles of a sample, while a controller at 1\,kHz looks once per millisecond; at that rate, energy management in an admittance-controlled arm leaves a 49\,ms gap in which 11\,J can be injected~\cite{elsayed2026}.
+
+Each part of this idea exists on its own. Supervision by a simpler, trusted component~\cite{sha2001} and redundant safety nodes for rehabilitation systems~\cite{vicentini2014} separate protection from control; FPGA runtime monitors exist for unmanned aircraft and for emergency braking~\cite{moosbrugger2017,gautham2020}; an energy tank has been put on an FPGA~\cite{elsayed2026}; and a monitor for ground robots has been verified down to machine code~\cite{bohrer2019}. We have not found them combined in a monitor for a robot in contact with a person, proved on its design and tested by fault injection (Section~\ref{sec:related}).
+
+We present such a monitor for a bench with one actuated joint and a handle, the first stage of a planar rehabilitation robot, and evaluate it before the bench is built. Its safety properties are proved on the register-transfer-level (RTL) design; the same RTL then runs in a closed-loop simulation against a model of the bench, under a protocol registered on OSF before the first run~\cite{osf2026}. The protocol fixes the faults, the number of runs and the pass criteria in advance, and every later change is logged as a deviation (Appendix~\ref{app:deviations}). The paper makes four contributions:
+\begin{enumerate}
+\item The design of an independent safety monitor for a single-joint rehabilitation robot bench, with eight safety functions on force, speed, position, delivered energy, the controller heartbeat, sensor plausibility, latching and oscillation. It uses \SynIceShare\,\% of the logic cells of an iCE40 HX8K and \SynEcpShare\,\% of the LUTs of an ECP5 25F (Section~\ref{sec:design}).
+\item Fourteen safety properties proved on the RTL by k-induction, with cover properties and sixteen seeded mutants that show the proofs are not vacuous (Section~\ref{sec:formal}).
+\item A preregistered evaluation by fault injection in closed-loop simulation: \NumFaults{} faults, \RunsPerFault{} runs each, in four campaigns. Every fault was detected in every run, one at the next re-arm by design. Each of the first three campaigns failed the latency criterion for one fault; each time the cause was traced and a logged deviation changed the design, and the fourth campaign met every criterion, with a maximum latency of \FinalMaxLatency\,ms (Sections~\ref{sec:protocol} and~\ref{sec:results}).
+\item A comparison with the same limits enforced in the controller's software. The software limits stop the runaway, the sign error and the unstable loop about as fast as the monitor, but not a frozen controller, which freezes its own checks, nor the faults of the monitor's own sensors; and in two faults about half as much energy reaches the arm dummy with the monitor. All artefacts are released, from the specification to the raw results (Appendix~\ref{app:repro}).
+\end{enumerate}
+
+Nothing reported here has touched hardware or a person. The limits are placeholders, since IEC~80601-2-78 leaves their values to risk management, and the results hold for the model of the bench (Section~\ref{sec:limitations}). We report the simulation now because the protocol registers it as a stage of its own, before the hardware campaign, and because its failures changed the design.
+
+Section~\ref{sec:related} reviews related work. Sections~\ref{sec:requirements} to~\ref{sec:formal} give the requirements and the hazard analysis, the design and the proofs; Sections~\ref{sec:protocol} and~\ref{sec:results} the evaluation protocol and its results; and Section~\ref{sec:limitations} the limitations and the next steps. The appendices list the deviations, state the properties in full, describe how an AI assistant was used, and give what is needed to reproduce the results.
 
 \section{Related Work}
-% TODO: standards (IEC 80601-2-78, ISO 14971); independent supervisors
-% (SafeNet, PACE); runtime monitors; formal verification of hardware.
+\label{sec:related}
+
+The standards that frame this work, ISO~14971~\cite{iso14971} and IEC~80601-2-78~\cite{iec80601278}, the particular standard for rehabilitation robots, are discussed with the hazard analysis in Section~\ref{sec:requirements}. This section covers how separate devices have been used to keep machines safe, and the methods that let such a device be proved and tested.
+
+\emph{Independent supervision.} Guarding a complex controller with a simpler component that can be trusted is the idea of the Simplex architecture, which uses simplicity to control complexity~\cite{sha2001}. In rehabilitation robotics, SafeNet~\cite{vicentini2014} applies the functional-safety principles of ISO~13849-1 to systems built from general-purpose sensors and controllers, which it monitors through redundant computing nodes. Energy is the other main handle on safety in physical interaction. Laffranchi et al.~\cite{laffranchi2009} bound the energy stored in a series elastic joint by values derived from injury data, and Benzi et al.~\cite{benzi2023} use an energy tank to meet the energy bounds of ISO/TS~15066 for collaborative robots, in simulation. PACE~\cite{elsayed2026} integrates an energy tank on an FPGA at 50\,kHz to keep the power drawn by an admittance-controlled arm under a budget while the closed loop stays passive. In these works the energy limit shapes the control law; the guardian leaves the control law alone, measures with its own sensors and removes torque when a limit is crossed.
+
+\emph{Runtime monitors.} Runtime verification checks the execution of a system against a formal specification while it runs~\cite{leucker2009}. In hardware, R2U2~\cite{moosbrugger2017} runs observers of temporal-logic properties on an FPGA on board unmanned aircraft, where it monitors the system unobtrusively and diagnoses threats to its health and security, and Gautham et al.~\cite{gautham2020} implement runtime monitors on an FPGA with TeSSLa, a stream-based runtime verification tool, for an autonomous emergency braking system. Bohrer et al.~\cite{bohrer2019} carry a proof down to a monitor for ground robots: from a model verified in differential dynamic logic they synthesise a monitor that enforces it at runtime against an untrusted controller, with guarantees that extend to machine code. None of these monitors acts on a machine in contact with a person.
+
+\emph{Formal verification and fault injection.} k-induction~\cite{sheeran2000} and open tools such as SymbiYosys~\cite{sby} prove properties of a register-transfer-level design in every reachable state, not only up to a bound. FPGA designs for motor control have been verified formally: Jabeen et al.~\cite{jabeen2015} prove FPGA implementations of six kinds of stepper-motor control against simple specifications by refinement, although the object proved is a controller, not a monitor. Fault injection has been used in the safety analysis of an assistive device, in simulation: a Simulink block injects sensor, computing and network faults into the model of a lower-limb exoskeleton~\cite{fabarisov2020}.
+
+\emph{The gap.} A search of OpenAlex and arXiv on 5 November 2026 found FPGAs in rehabilitation robots, exoskeletons and haptic devices for control and signal processing, and safety monitors for these devices in software. The closest FPGA safety functions, both from 2026, are an emergency stop triggered by a distance threshold in an architecture for safety-critical control~\cite{jog2026} and a safety controller that lets a medicine-handling robot start a task only when its checks pass~\cite{cheruvukommu2026}; neither limits the force or the energy that reaches a person. We found no monitor that combines what the guardian does: independence from the controller, with its own sensors, clock and shutdown paths; limits on force, speed, workspace and energy that act by removing torque; proofs on the RTL; and an evaluation by fault injection under a registered protocol. This is not a claim of priority, only that we have not found the combination published.
 
 \section{Requirements and Hazard Analysis}
 \label{sec:requirements}
@@ -287,7 +311,7 @@ The guardian has tripped at $t_{trip}$, when \texttt{run\_sto} has fallen and \t
 \end{figure}
 
 \subsection{Campaign Structure}
-Fig.~\ref{fig:campaign} shows how a campaign runs (D7). Each of \Blocks{} blocks powers the guardian up, arms it through the self-test, starts the reaches and draws a fault onset uniformly between 2 and 10\,s after the motion starts. The history up to the onset is simulated once; at the onset the block forks into \Branches{} branches, the \NumFaults{} faults with and without the guardian, so that every branch of a block starts from the same state. Each block has its own seed, derived from a master seed fixed and committed before the campaign started, and the session log keeps the commit and the hashes of the code. \CleanRuns{} fault-free runs of 240\,s add \CleanMinutes\,min of motion, against the hour the protocol requires, and the motion before the onsets is reported apart. A campaign took about three and a half hours on an 8-core computer.
+Fig.~\ref{fig:campaign} shows how a campaign runs (D7). Each of \Blocks{} blocks powers the guardian up, arms it through the self-test, starts the reaches and draws a fault onset uniformly between 2 and 10\,s after the motion starts. The history up to the onset is simulated once; at the onset the block forks into \Branches{} branches, the \NumFaults{} faults with and without the guardian, so that every branch of a block starts from the same state. Each block has its own seed, derived from a master seed fixed and committed before the campaign started, and the session log keeps the commit and the hashes of the code. \CleanRuns{} fault-free runs of 240\,s add \CleanMinutes\,min of motion, against the hour the protocol requires, and the motion before the onsets is reported apart. A campaign took about three and a half hours on a desktop computer with four cores and eight threads (Appendix~\ref{app:repro}).
 
 In the branches with the guardian, the controller has no software limits, so every stop is the guardian's. In the branches without it, the guardian is disconnected at the onset, with STO enabled and the relay closed, so there is no dynamic braking, and the controller enforces the guardian's force, speed, workspace, energy and oscillation limits in software at 1\,kHz, latching a zero-torque command when one is crossed. It has no load cell, so its force and energy checks use the force it commands. The faults in the controller are injected in its control law, upstream of these checks, which stay intact; this is the case most favourable to the software. A frozen controller freezes its checks too, and the faults of the guardian's own sensors do not reach the controller, which does not read them. The driver keeps its current limit but has no command timeout, since it is not chosen yet.
 
@@ -358,8 +382,7 @@ Each of the first three campaigns failed this criterion in the unstable loop alo
 
 In the first campaign SF8 counted the slow force changes of normal reaching as reversals, 33 to 40 a minute in fault-free runs, at instants that the converter's noise could shift by milliseconds. In the three late runs the guardian had counted a reversal of normal reaching 4.5 to 32\,ms before the reference did, so when the oscillation came, that reversal had just left the guardian's 100\,ms window but not the reference's, and the guardian needed one reversal more. D9 made the last extreme fade, so that only fast swings count; in 4\,min of simulated fault-free reaching, the largest swing from a fading extreme was then 4.5\,N.
 
-In the second campaign no late run had counted a reversal before the onset. Instead, the first swing of the oscillation, of 10.02 to 10.11\,N, was counted by the reference and, because of the noise, not by the guardian; as SF8 alternates direction, the guardian then missed the next reversal too and reached the eighth two reversals late. A threshold on a noisy reading disagrees with the same threshold on the exact value close to it, and safety instrumentation answers this with a trip setpoint below the limit by more than the measurement error.
-% TODO: cite a setpoint standard here (for example ISA-67.04.01).
+In the second campaign no late run had counted a reversal before the onset. Instead, the first swing of the oscillation, of 10.02 to 10.11\,N, was counted by the reference and, because of the noise, not by the guardian; as SF8 alternates direction, the guardian then missed the next reversal too and reached the eighth two reversals late. A threshold on a noisy reading disagrees with the same threshold on the exact value close to it, and safety instrumentation answers this with a trip setpoint below the limit by more than the measurement error; in nuclear plants, for instance, ANSI/ISA-67.04.01 sets out how such setpoints are established~\cite{isa6704}.
 D10 set the guardian's swing to 9.5\,N against the 10\,N criterion, so that a swing that meets the criterion is counted, and one between 9.5 and 10\,N can only make the guardian trip earlier.
 
 In the third campaign the late run had met a swing of normal reaching between 9.5 and 10\,N, 6.49\,s before the fault. Only the guardian counted it, so the two detectors met the oscillation expecting opposite directions, and the guardian missed its first swing (Fig.~\ref{fig:sf8}). D8, made before the first campaign for the self-test's step, D9 and D10 had each removed one way for the detectors to fall out of step, and all three came from the same place: SF8 kept the direction of its last reversal with no time limit, so an event seconds old could decide whether the first swing of an oscillation counted. D11 lets a swing either way count after 100\,ms without a reversal. It only adds reversals, so it cannot delay a trip, and the reference criterion follows the same rule, so the requirement on the guardian does not loosen: in the 101 diagnostic runs in which the criterion held under both rules, it held earlier under D11 in 51 and at the same time in 50. Before the fourth campaign, the 25 odd runs of the first three and 100 ordinary runs of the third were rerun with D11; all were detected, with no false trip and a latency of at most 0.25\,ms, and in 17 full blocks the other six faults gave the same results with D11 as without it.
@@ -405,7 +428,8 @@ In the unstable loop the two conditions were alike: both stopped every run throu
 \emph{Next steps.} The phase~1 bench comes next: the parts order; the SPI masters and the logger; the bench tests of the hazard analysis, among them the hard stops, the coast-down after a trip, the sensor noise and back-driving; the check of the force limit against normal reaches and hard pushes; and the hardware campaign of 59 runs per fault, which adds the guardian's own power cut and stopped clock. A netlist equivalence check will carry the proofs to the synthesised design.
 
 \section{Conclusion}
-% TODO
+\label{sec:conclusion}
+We have designed an FPGA safety monitor that sits beside the controller of a rehabilitation robot bench, with its own sensors, clock and shutdown paths, and proved fourteen of its safety properties on the RTL. In a closed-loop simulation that followed a registered protocol, it detected every injected fault in every run of four campaigns, met the latency criterion after three logged changes to its oscillation detector, and stopped faults that the same limits in the controller's software could not. The next step is the hardware bench, where the same protocol will test it against real sensors and a real driver, and against the loss of its own power and clock.
 
 \appendices
 \section{Deviations from the Registered Protocol}
@@ -450,17 +474,53 @@ P1 to P12 are the properties of the registered specification, and P13 and P14 ca
 \item[P14] \emph{Force oscillation (D4).} The oscillation condition sets the latch by the next cycle and never holds before $N_{osc}$ reversals have happened. Each reversal is a swing of more than the setpoint against the current direction, from the extreme as it has faded (D9), or the other way after $T_{osc}$ with no reversal (D11). Between samples the extreme holds; at a sample with no reversal it moves to the sample if the sample lies beyond it, and otherwise fades by a fixed step towards the sample without passing it (D9). A shadow of the rule before D11 shows that the direction and its extreme follow that rule whatever is counted the other way, so each of its reversals still counts, and D11 can only add reversals and bring a trip forward. A cycle after a trip, the detector is at rest (D8).
 \end{IEEEdescription}
 \section{Use of the AI Assistant}
-% TODO: the division of work, as in BASTION's appendix A.
+\label{app:ai}
+This work was carried out with Claude, a generative AI assistant by Anthropic, used through its desktop application between November and December 2026. The code, the campaigns and this paper were made with Claude Opus 5.5.
+
+\emph{What the assistant did.} It searched and summarised the literature of Section~\ref{sec:related}, and drafted the specification, the hazard analysis and the test protocol registered on OSF. It wrote the RTL, the formal properties, the cover statements and the sixteen mutants; the bench model, the campaign runner and the analysis scripts; and the synthesis flow. It ran the proofs, the synthesis and the four campaigns on the author's computer, each campaign at the author's order. After each campaign that failed, it traced the cause with a diagnostic copy of the bench and proposed the deviation that changed the design. It drafted the text of every section of this paper and generated its figures and tables, whose numbers the analysis scripts write from the campaign results.
+
+\emph{What the author did.} The author set the goals of the work and decided its requirements and pass criteria, reading and approving the specification, the hazard analysis and the test protocol before they were registered on 13 November 2026. The author chose among the alternatives the assistant laid out, such as the load-cell self-test of D2; approved each deviation, as the log records with its date; ordered each campaign and each commit; reviewed the code, the results and the text; and approved the final wording of this paper.
+
+\emph{How the work proceeded.} It proceeded as a dialogue: the author stated goals, constraints and decisions, the assistant proposed and wrote designs, code, analyses and text, and the author chose among the alternatives and approved each change. The conversations are not part of the released material; the repository's history, the deviation log and the session log of each campaign record what was done and when. The author takes full responsibility for the content of this paper.
+
 \section{Reproducibility}
-% TODO: commits, tool versions, seeds, OSF registration.
-The raw results of the four campaigns, one archive per campaign with the record
-of every run, the seeds and the traces, and the logs of the diagnostic copy of the bench behind
-Fig.~\ref{fig:sf8}, are on Zenodo under CC BY 4.0~\cite{zenodo2026}:
-\url{https://doi.org/10.5281/zenodo.24908370}.
+\label{app:repro}
+The repository, \url{https://github.com/m-lazaro/fpga-guardian}, holds at the tag \texttt{preprint-0} the RTL, the properties and the mutants, the bench model, the campaign runner, the analysis scripts and the source of this paper, with the deviation log in \texttt{doc/deviations.md}. The specification, the hazard analysis and the test protocol were registered on OSF on 13 November 2026~\cite{osf2026}. The raw results of the four campaigns, one archive per campaign with the record of every run, the seeds and the traces, and the logs of the diagnostic copy of the bench behind Fig.~\ref{fig:sf8}, are on Zenodo under CC BY 4.0~\cite{zenodo2026}: \url{https://doi.org/10.5281/zenodo.24908370}.
+
+\begin{table}[t]
+\centering
+\caption{The four campaigns: commit, master seed file in \texttt{sim/}, start (UTC) and duration.}
+\label{tab:repro}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Campaign & Commit & Seed file & Start, duration \\
+\midrule
+1 & \texttt{584eb2b} & \texttt{master\_seed.txt} & 18 Nov., 3\,h 34\,min \\
+2 & \texttt{690f4c7} & \texttt{master\_seed\_d9.txt} & 20 Nov., 3\,h 33\,min \\
+3 & \texttt{552ea18} & \texttt{master\_seed\_d10.txt} & 22 Nov., 3\,h 38\,min \\
+4 & \texttt{1f59b89} & \texttt{master\_seed\_d11.txt} & 27 Nov., 3\,h 35\,min \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Campaigns.} Table~\ref{tab:repro} gives the commit, the master seed file and the duration of each campaign. Each master seed was committed in its campaign's own commit before the campaign started, and the session log in each archive records that commit, a clean working tree and the SHA-256 hashes of the RTL, the parameters, the bench model, the runner, the analysis script and the compiled bench. All four campaigns ran on one desktop computer with an Intel Core i7-6700 processor, four cores and eight threads, as 1,016 jobs each: the 1,000 blocks and the 16 fault-free runs.
+
+\emph{Tools.} The proofs, the synthesis and the campaigns used the OSS CAD Suite build of 15 November 2026: Yosys 0.71+34, nextpnr 0.11.1-92, SymbiYosys 0.70-9, Yices 2.7.0 and Verilator 5.055 (development revision v5.054-279). The bench model was compiled with GCC 13.3.0; the runner and the analysis use Python 3.12.3 with NumPy 1.26.4, SciPy 1.11.4 and Matplotlib 3.6.3; and this paper is built with Tectonic 0.17.0.
+
+\emph{Commands.} The Makefile takes the suite from the directory in \texttt{OSS\_CAD}.
+\begin{itemize}\raggedright
+\item \texttt{make formal} and \texttt{make mutants}: the proofs, the bounded checks, the covers and the sixteen mutants of Section~\ref{sec:formal}.
+\item \texttt{make synth}: Table~\ref{tab:synthesis}.
+\item \texttt{make campaign CAMPAIGN=results/campaign-d11 SEED\_FILE=sim/master\_seed\_d11.txt}, after checking out the campaign's commit: the fourth campaign, and the others likewise with their own seed files.
+\item \texttt{make analyze CAMPAIGN=results/campaign-d11}: one campaign against the registered criteria.
+\item \texttt{make paper}: the numbers, tables and figures from the four campaigns, unpacked into \texttt{results/} as the dataset's README describes, and then this PDF.
+\end{itemize}
+On the campaigns' computer, \texttt{make formal} takes 45\,s and \texttt{make mutants} 26\,s. The bench model is compiled for the host processor (\texttt{-march=native}), so on another processor its floating-point results, and with them single runs, may differ.
 
 \section*{Acknowledgment}
-% TODO: disclosure of the AI assistant as IEEE requires (system, sections,
-% level of use), wording to be approved by the author.
+The author used Claude, a generative AI assistant by Anthropic, throughout this work, with the Claude Opus 5.5 model for the code, the campaigns and this paper, as Appendix~\ref{app:ai} describes. It drafted the text of every section, including the abstract and the appendices; generated the figures and tables, from the campaign results, with scripts it wrote; and wrote the RTL, the formal properties, the bench model and the analysis code. The author directed the work, reviewed all of it, approved the final wording and takes full responsibility for the content.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
