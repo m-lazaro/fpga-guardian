@@ -464,3 +464,25 @@ changed, why and what it affects. The log is reported with the results
   stop is, as they depend on the pads' placeholder values (D6). The bench
   design will set the real stops, as the specification foresees.
 - Approved by the author on 12 December 2026.
+
+## D16 (16 December 2026): three more choices found in the final review
+
+- **Change:** none in behaviour. Three choices made when the RTL and the
+  bench were written, and found in the final review of preprint 0, are
+  recorded here.
+  1. The protocol (section 3) times the runaway and the unstable loop from
+     the first of force, speed or energy, and the sign error from the first
+     of speed or workspace. The bench times all three from the first of five
+     conditions: force, speed, workspace, energy and, after D4, oscillation.
+     An earlier t_cond can only lengthen a latency.
+  2. SF6 (R3) trips when relay_fb has disagreed with the relay command for
+     20 ms, the protocol's placeholder for T_drop. The specification does
+     not say how long a disagreement may last while the relay moves.
+  3. SF6 counts a reading within 16 codes of either end of the converter's
+     range as a rail, about 0.4 mN at 200 N full scale. The specification
+     says only "at either rail".
+- **Why:** as in D13, so that every behaviour of the RTL and the bench can
+  be traced either to the registered documents or to this log.
+- **Affects:** specification, sections 5 (SF6) and 6 (R3); test protocol,
+  section 3. No result changes.
+- Approved by the author on 16 December 2026.
