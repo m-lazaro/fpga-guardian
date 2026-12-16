@@ -15,7 +15,8 @@
 //   bucket  signed energy units; one unit is P_avg times one clock period, so
 //           the bucket refills by exactly one unit per tick
 //
-// Every counter and accumulator saturates (P11). The properties P1 to P12 of
+// Every counter and accumulator saturates (P11), except the self-test's sums,
+// which are wide enough never to overflow. The properties P1 to P12 of
 // section 7, P13 and P14 (deviations D2 and D4) and the assertions of D8, D9
 // and D11 are at the end of this file, under `ifdef FORMAL.
 `default_nettype none
@@ -578,7 +579,8 @@ module guardian_core #(
         assert(m_rly == rly_t);
     end
 
-    // P11 No overflow: every counter and accumulator saturates
+    // P11 No overflow: every counter and accumulator saturates (the self-test's
+    // sums, acc, s_base and s_on, are wide enough never to overflow)
     always @(*) begin
         assert(over_cnt <= N_F);
         assert(rail_cnt <= N_F);

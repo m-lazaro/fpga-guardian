@@ -36,7 +36,7 @@ Each row starts with `R` (reference) or `G` (guardian), then the time (s), the f
 
 1. Clone the repository at the tag of preprint 0.
 2. Unzip each campaign into `results/`, renaming the folders to `campaign`, `campaign-d9`, `campaign-d10` and `campaign-d11`, and the diagnostic into `results/diag-d10`.
-3. Run `make analyze CAMPAIGN=results/<folder>` for one campaign's summary, or `make paper-data` for the tables and figures of the preprint.
+3. Run `make analyze CAMPAIGN=results/<folder>` for one campaign's summary, or `make synth` and then `make paper-data` for the tables and figures of the preprint (the synthesis reports feed its Table II).
 
 To rerun a campaign from scratch, use `make campaign` with the master seed in its `session.json`, on the commit it names.
 

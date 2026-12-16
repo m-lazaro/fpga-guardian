@@ -95,7 +95,8 @@ th_lim = math.floor(WS_DEG / 360 * COUNTS_PER_REV)
 
 # SF4: one energy unit is P_avg x one clock period, so the bucket refills by
 # exactly one unit per tick. Work per count per force LSB, in Q16, rounded
-# up so that work is never undercounted.
+# up; the core drops the product's fraction, so the work of a count is
+# charged less than one unit below its exact value.
 e_unit_j = P_AVG_W / CLK_HZ
 b_max = round(B_MAX_J / e_unit_j)
 k_w = math.ceil(F_LSB_N * R_M * dtheta / e_unit_j * 2**16)

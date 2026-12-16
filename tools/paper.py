@@ -289,8 +289,9 @@ def axis(ax):
 def fig_latency(plt, C, path):
     """(a) Every timed fault's latencies in the fourth campaign; (b) the unstable
     loop's latencies in all four campaigns. The dashed line is the 1 ms
-    criterion; runs that stopped before the reference condition are counted
-    at the left edge of (a)."""
+    criterion. In (a), runs that stopped more than 0.15 ms before the reference
+    condition are counted at the left edge; (b) leaves out every run that
+    stopped before it, and neither shows the runs in which it never held."""
     rng = np.random.default_rng(0)
     fig, (a, b) = plt.subplots(1, 2, figsize=(PAGE_W, 2.5), gridspec_kw={"width_ratios": [1.15, 1]})
     four = C[FINAL]
