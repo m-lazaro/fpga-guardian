@@ -21,3 +21,17 @@ abstract: >-
   heartbeat or sensor health leave set limits. The repository holds the RTL,
   its formal properties, the closed-loop simulation bench and the analysis
   of a preregistered test protocol.
+preferred-citation:
+  type: generic
+  title: "An Independent, Formally Verified FPGA Safety Monitor for a Rehabilitation Robot: Design and Preregistered Fault-Injection Simulation"
+  authors:
+    - family-names: "Lázaro Díaz"
+      given-names: "Marcos"
+      affiliation: "Universidad Politécnica de Madrid"
+      orcid: "https://orcid.org/0009-0008-7805-7302"
+  doi: "10.5281/zenodo.25307617"
+  publisher:
+    name: "Zenodo"
+  year: 2026
+  month: 12
+  notes: "Preprint, not peer reviewed."

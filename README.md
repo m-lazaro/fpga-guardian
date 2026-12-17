@@ -7,8 +7,19 @@ handle force, speed, workspace, energy delivered to the person, the
 controller's heartbeat or sensor health leave set limits.
 
 The design follows the specification, hazard analysis and test protocol in
-`doc/registered/`, frozen and registered on OSF on 13 November 2026 (under
-embargo until preprint 0).
+`doc/registered/`, frozen and registered on OSF on 13 November 2026
+([osf.io/zfjk9](https://osf.io/zfjk9)).
+
+## Preprint and data
+
+- Preprint 0, not peer reviewed: M. Lázaro Díaz, *An Independent, Formally
+  Verified FPGA Safety Monitor for a Rehabilitation Robot: Design and
+  Preregistered Fault-Injection Simulation*, Zenodo, 2026,
+  [doi:10.5281/zenodo.25307617](https://doi.org/10.5281/zenodo.25307617).
+  Built from the tag `preprint-0`.
+- Data: the raw results of the four closed-loop simulation campaigns and the
+  SF8 diagnostic behind the preprint's Fig. 5,
+  [doi:10.5281/zenodo.24908370](https://doi.org/10.5281/zenodo.24908370).
 
 ## Status
 
